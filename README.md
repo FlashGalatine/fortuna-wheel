@@ -66,6 +66,21 @@ sub-action, named **exactly**:
 - `Fortuna Push` — paste [actions/fortuna-push.cs](actions/fortuna-push.cs), then click *Save and Compile*.
 - `Fortuna Command` — paste [actions/fortuna-command.cs](actions/fortuna-command.cs), then click *Save and Compile*.
 
+**Put both actions on one blocking queue.** In Streamer.bot's action
+queues, create a queue named `Fortuna`, enable **Blocking** and assign
+**Fortuna Command** and **Fortuna Push** to it. Leave Default and other
+plugins alone. The optional launcher does not need this queue. Save the
+configuration and verify both assignments after restarting Streamer.bot.
+
+The control page, sidecar and chat can call the same action at once.
+Overlapping runs can use another call's arguments. The panel's own queue
+only waits for a receipt. In [off-stream checks](docs/PROTOCOL.md#action-queue)
+on two 1.0.7 installations, 39 of 40 rapid pairs mixed viewer identities on
+nonblocking Default. All 40 pairs kept both identities on the blocking
+queue. Check the result on your installation with a practice
+drawing, two distinct entries, a repeat entry and a refresh during the spin.
+Confirm two viewers and one matching winner in the dock and overlay.
+
 Optional: `Fortuna Sidecar Start`
 ([actions/fortuna-sidecar-start.cs](actions/fortuna-sidecar-start.cs), needs a
 System.dll reference — instructions in the file header) so SB launches the

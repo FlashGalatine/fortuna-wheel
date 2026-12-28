@@ -4,6 +4,9 @@
 // the C# side re-broadcasts { type:"fortuna:command", command, value, user?,
 // userId? }, which the sidecar consumes off General.Custom.
 //
+// Assign Fortuna Command and Fortuna Push to the same blocking action queue.
+// This keeps concurrent chat, panel and sidecar calls from mixing arguments.
+//
 // Call styles:
 //   • control.html — DoAction args { command:"spin", value:"{\"removeAfter\":true}" },
 //     repeated as `fortunaCommand` + `fortunaValue` (the sidecar's status relay too).
