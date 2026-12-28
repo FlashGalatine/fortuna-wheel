@@ -4,9 +4,9 @@
 // canvas. The last scene runs the real sidecar, to see where the pointer stops. Writes
 // test-render-wheel.png / test-render-reveal.png / test-render-landing.png /
 // control-render.png (gitignored). Run: npm run verify:render
-// First time: npm i --no-save playwright-core
+// First time: npm ci
 
-import { spawn } from 'node:child_process';
+import { assertRunning, spawnTracked, startMock, stopChild } from './tools/test-processes.mjs';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { resolve, dirname } from 'node:path';
@@ -30,18 +30,8 @@ let chromium;
 try {
   ({ chromium } = await import('playwright-core'));
 } catch {
-  console.error('playwright-core is not installed. Run:  npm i --no-save playwright-core');
+  console.error('playwright-core is not installed. Run:  npm ci');
   process.exit(1);
-}
-
-// Mock server
-const mock = spawn(process.execPath, [resolve(__dirname, 'mock-sb-server.mjs')], {
-  env: { ...process.env, SB_HTTP_PORT: String(HTTP_PORT), SB_WS_PORT: String(WS_PORT) },
-  stdio: ['ignore', 'pipe', 'pipe'],
-});
-for (let i = 0; i < 50; i++) {
-  try { if ((await fetch(`${HTTP}/mock/stats`)).ok) break; } catch {}
-  await sleep(100);
 }
 
 const sample = JSON.parse(await readFile(resolve(__dirname, 'fixtures', 'sample-update.json'), 'utf-8'));
@@ -56,13 +46,13 @@ const canvasCoverage = (page, sel) => page.locator(sel).evaluate((el) => {
   return filled / (data.length / 40);
 });
 
-// Preload the idle fixture so sync-on-connect paints the wheel immediately.
-await fetch(`${HTTP}/mock/push`, { method: 'POST', body: JSON.stringify(sample) });
-
 let browser = null;
 let sidecar = null;
 const cfgDir = mkdtempSync(resolve(tmpdir(), 'fortuna-render-'));
+let mock;
 try {
+  mock = await startMock(HTTP_PORT, WS_PORT, GUARD_PORT);
+  await fetch(`${HTTP}/mock/push`, { method: 'POST', body: JSON.stringify(sample) });
   for (const channel of ['msedge', 'chrome', undefined]) {
     try { browser = await chromium.launch({ channel }); break; } catch { /* next */ }
   }
@@ -204,8 +194,11 @@ try {
     await sleep(600); // the replay from connecting lands first, so the next update is the sidecar's
 
     // Resolves on the next update whose spin is in this state, or on any update if none is given.
-    const nextUpdate = (state) => page.evaluate((want) => new Promise((res) => {
-      const timer = setTimeout(() => res(false), 8000);
+    const nextUpdate = (state) => page.evaluate((want) => new Promise((res, reject) => {
+      const timer = setTimeout(() => {
+        window.removeEventListener('fortuna:update', on);
+        reject(new Error('No fresh wheel update for ' + (want || 'any state')));
+      }, 8000);
       const on = (e) => {
         if (want && e.detail.spin?.state !== want) return;
         clearTimeout(timer);
@@ -240,7 +233,7 @@ try {
     const seeded = nextUpdate();
     const cfgPath = resolve(cfgDir, 'config.json');
     writeFileSync(cfgPath, JSON.stringify({ entries: [], settings: { removeOnDraw: false, defaultChatTag: 'good' }, revision: 0 }));
-    sidecar = spawn(process.execPath, [resolve(__dirname, 'fortuna-sidecar.mjs')], {
+    sidecar = spawnTracked([resolve(__dirname, 'fortuna-sidecar.mjs')], {
       env: { ...process.env, SB_WS_URL: `ws://127.0.0.1:${WS_PORT}/`, FORTUNA_CONFIG: cfgPath, FORTUNA_GUARD_PORT: String(GUARD_PORT), FORTUNA_SPIN_MS: '700' },
       stdio: ['ignore', 'ignore', 'inherit'],
     });
@@ -317,14 +310,15 @@ try {
     check('wheel: an old spin-math.js still paints the live list', afterOldMath.includes('Old math'), JSON.stringify(afterOldMath));
     await page.close();
   }
+  assertRunning(sidecar, 'Sidecar');
+  assertRunning(mock, 'Mock');
 } catch (err) {
   fail++;
   console.error(`\nFATAL: ${err.stack || err}`);
 } finally {
   try { await browser?.close(); } catch {}
-  try { sidecar?.kill(); } catch {}
-  try { mock.kill(); } catch {}
-  await sleep(200); // the sidecar lets go of its config before the folder goes
+  await stopChild(sidecar);
+  await stopChild(mock);
   try { rmSync(cfgDir, { recursive: true, force: true }); } catch { /* it's in the temp folder */ }
 }
 

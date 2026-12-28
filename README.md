@@ -144,7 +144,7 @@ costs the points.
 ### 4. Run the sidecar
 
 Double-click `start-fortuna.bat` (installs deps on first run), or
-`npm install && npm run sidecar`. A single-instance guard on :7493 makes double
+`npm ci --omit=dev && npm run sidecar`. A single-instance guard on :7493 makes double
 launches harmless.
 
 ### 5. OBS sources
@@ -176,21 +176,27 @@ launches harmless.
 
 ## Dev / verification
 
+For development use Node 20.10+ and `npm ci`. This installs the pinned
+`playwright-core` driver. The sidecar still runs on Node 18 with only `ws`.
+Run the two verification scripts one at a time. Each starts its own mock
+on loopback and exits with an error if a required port is already in use.
+
 - `npm start` — mock Streamer.bot (HTTP :7474 + WS :8080) with a landing page;
   `/mock/fixture` broadcasts a sample wheel, POST `/mock/push` any payload.
-- `npm run verify` — 398 offline checks: spin math determinism, the real
+- `npm run verify` — offline checks for spin math determinism, the real
   panel-core against the mock (subscribe case, sync replay, serialized queue),
   HTTP maps, the mock's copy of the action's mapping, a real sidecar E2E (entry CRUD,
   `!entry` dedupe/limits, spin lifecycle, list changes during a spin, channel point
   redeems, the Drawing ready flag and error note, hostile chat JSON, restart
   persistence, config saves under a burst, a kill, a stalled write and a held
   file, starts on a config that's damaged, can't be read or has no entries list, a bad
-  saved config, crashes chat can't reach), and the real `fortuna-command.cs` against a
-  stub `CPH`. Those last 43 need the .NET Framework's `csc.exe` and are reported as
-  skipped without it; they prove the action's logic, not real Streamer.bot behavior.
-  Uses off-default ports (7478/8084/7494) so it runs beside a live SB.
-- `npm run verify:render` — real-pixel checks in a system Edge/Chrome
-  (`npm i --no-save playwright-core` first): painted wheel, revealed draw with
+  saved config, crashes chat can't reach), and both Command and Push against a
+  stub `CPH`. The launcher is compiled only. Full coverage needs Windows and
+  the .NET Framework's `csc.exe`. An **INCOMPLETE** result lists skipped checks.
+  The mock also exercises queue receipts, overlapping calls, errors and replay
+  with two subscribers. Verify real deliveries separately in Streamer.bot.
+- `npm run verify:render` — real-pixel checks in a system Edge/Chrome,
+  including the painted wheel, revealed draw with
   confetti on the fx layer, control page, and where the pointer stops with the real
   sidecar running. Writes gitignored PNGs.
 - `npm run shots` — regenerates the docs screenshots.

@@ -1,8 +1,8 @@
 // Screenshot generator for the README/docs — same plumbing as verify-render.mjs
 // but writes pretty framing shots into docs/. Run: npm run shots
-// First time: npm i --no-save playwright-core
+// First time: npm ci
 
-import { spawn } from 'node:child_process';
+import { assertRunning, startMock, stopChild } from './test-processes.mjs';
 import { readFile, mkdir } from 'node:fs/promises';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,24 +19,17 @@ let chromium;
 try {
   ({ chromium } = await import('playwright-core'));
 } catch {
-  console.error('playwright-core is not installed. Run:  npm i --no-save playwright-core');
+  console.error('playwright-core is not installed. Run:  npm ci');
   process.exit(1);
-}
-
-const mock = spawn(process.execPath, [resolve(__dirname, 'mock-sb-server.mjs')], {
-  env: { ...process.env, SB_HTTP_PORT: String(HTTP_PORT), SB_WS_PORT: String(WS_PORT) },
-  stdio: ['ignore', 'pipe', 'pipe'],
-});
-for (let i = 0; i < 50; i++) {
-  try { if ((await fetch(`${HTTP}/mock/stats`)).ok) break; } catch {}
-  await sleep(100);
 }
 
 const sample = JSON.parse(await readFile(resolve(__dirname, 'fixtures', 'sample-update.json'), 'utf-8'));
 await mkdir(OUT, { recursive: true });
 
 let browser = null;
+let mock;
 try {
+  mock = await startMock(HTTP_PORT, WS_PORT);
   for (const channel of ['msedge', 'chrome', undefined]) {
     try { browser = await chromium.launch({ channel }); break; } catch { /* next */ }
   }
@@ -77,8 +70,9 @@ try {
   await page.screenshot({ path: resolve(OUT, 'shot-control.png') });
   await page.close();
 
+  assertRunning(mock, 'Mock');
   console.log(`shots written to ${OUT}: shot-wheel.png, shot-reveal.png, shot-control.png`);
 } finally {
   try { await browser?.close(); } catch {}
-  try { mock.kill(); } catch {}
+  await stopChild(mock);
 }

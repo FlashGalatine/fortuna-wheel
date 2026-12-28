@@ -79,6 +79,8 @@ Put **Fortuna Command** and **Fortuna Push** together on one dedicated blocking 
 
 ### Sprint 1 · Make the tests reliable
 
+**28 December 2026 · Verified on Windows.** The original controls below exposed two false passes. In an isolated copy the corrected suite failed separately for a suppressed removal, a 60-second window, a withheld status, a missing spin update and an early mock exit. All three tools refused occupied ports without touching their owners. Interrupting the runner released all three ports. After `npm ci`, the restored suites passed **417/417 standard and 31/31 render checks** with no skips. These include 54 C# checks and 11 Windows file checks. The screenshot tool also produced all three images in a temporary folder.
+
 A disposable copy of the suite still passed all 398 checks after omitting the remove-by-label command and changing the one-second drawing to 60 seconds. The removal assertion matched a previous list while three entries remained. The timer assertion passed in 2 ms with the window still open and no new closed-and-ready status. Only the test inputs and observation logging changed.
 
 - In [verify.mjs](../verify.mjs), look only at events received after each operation. Fix the removal and timed-close checks. Make `statusAfter` and [the render suite's](../verify-render.mjs) `nextUpdate` fail on timeout. Require a fresh reply for claims that nothing changed.
@@ -134,7 +136,7 @@ A disposable copy of the suite still passed all 398 checks after omitting the re
 
 ## Verification and releases
 
-Run `npm ci`, install `playwright-core` locally with `npm install --no-save playwright-core` until Sprint 1 pins it, then run `npm run verify` and `npm run verify:render` sequentially. Use a disposable config and the mock ports 7478, 8084 and 7494. Use Windows with the .NET Framework compiler and a supported Chromium browser for the full run.
+Use Node 20.10+ for development. Run `npm ci`, then run `npm run verify` and `npm run verify:render` sequentially. Use a disposable config and the mock ports 7478, 8084 and 7494. Use Windows with the .NET Framework compiler and a supported Chromium browser for the full run.
 
 On 28 December the clean Windows export passed **398/398 standard checks and 31/31 render checks** with no skips. That includes 41 Command cases with two compile and harness checks. Eleven other checks depend on Windows file handling. The separate browser, sidecar and installation comparisons above are outside those totals.
 

@@ -14,15 +14,18 @@
 //      entries list, a bad saved config, and the crashes chat can't reach: a reset guard
 //      socket, a closed stdout or stderr, a throw in a timer, and whatever else nothing
 //      catches.
-//   5. The REAL actions/fortuna-command.cs, compiled with the .NET Framework's csc
-//      against a stub CPH (tools/action-harness.cs). Proves its logic and C# 5
-//      syntax, not real Streamer.bot behavior. Skipped when csc isn't installed.
+//   5. Compile the three C# actions with the .NET Framework's csc. Run Command
+//      and Push against a stub CPH, skip execution of the launcher. This checks
+//      the pasted code in isolation. Report missing csc as incomplete.
 //
 // Uses off-default ports (HTTP 7478 / WS 8084 / guard 7494) so it can run next
 // to a live Streamer.bot or sidecar. Run: npm run verify
 
-import { spawn, spawnSync } from 'node:child_process';
-import { closeSync, constants, existsSync, mkdtempSync, openSync, rmSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { assertRunning, spawnTracked, startMock, stopChild } from './tools/test-processes.mjs';
+import { testActions } from './tools/action-checks.mjs';
+import { checkWire } from './tools/mock-contract.mjs';
+import { closeSync, constants, mkdtempSync, openSync } from 'node:fs';
 import { mkdir, readdir, readFile, writeFile, rm } from 'node:fs/promises';
 import { connect } from 'node:net';
 import { resolve, dirname } from 'node:path';
@@ -120,24 +123,6 @@ async function testSpinMath() {
 // ── Mock server helpers ───────────────────────────────────────────────────────
 
 let mockProc = null;
-async function startMock() {
-  // Its stdout goes nowhere: it logs every action, nothing here reads that, and on Windows a
-  // write to a full pipe blocks until something does, which would stop the mock partway through.
-  mockProc = spawn(process.execPath, [resolve(__dirname, 'mock-sb-server.mjs')], {
-    env: { ...process.env, SB_HTTP_PORT: String(HTTP_PORT), SB_WS_PORT: String(WS_PORT) },
-    stdio: ['ignore', 'ignore', 'pipe'],
-  });
-  mockProc.stderr.on('data', (d) => process.stderr.write(`[mock-err] ${d}`));
-  for (let i = 0; i < 50; i++) {
-    try {
-      const res = await fetch(`${HTTP}/mock/stats`);
-      if (res.ok) return;
-    } catch { /* not up yet */ }
-    await sleep(100);
-  }
-  throw new Error('mock server did not come up');
-}
-
 function wsClient() {
   return new Promise((res, rej) => {
     const ws = new WebSocket(WS_URL);
@@ -157,15 +142,18 @@ function wsClient() {
       }
     });
     ws.on('error', rej);
-    function next(pred, timeoutMs = 5000) {
+    function next(pred, timeoutMs = 5000, from = 0) {
       return new Promise((resolve2, reject2) => {
         const scan = () => {
-          const hit = events.find(pred);
+          const hit = events.slice(from).find(pred);
           if (hit) { resolve2(hit); return true; }
           return false;
         };
         if (scan()) return;
-        const t = setTimeout(() => reject2(new Error('timeout waiting for event')), timeoutMs);
+        const t = setTimeout(() => {
+          waiters.splice(waiters.indexOf(w), 1);
+          reject2(new Error('timeout waiting for event since ' + from + ': ' + pred));
+        }, timeoutMs);
         const w = () => { if (scan()) clearTimeout(t); else waiters.push(w); };
         waiters.push(w);
       });
@@ -261,7 +249,7 @@ const withSaveHook = (saveHook) => (saveHook
   : {});
 
 function spawnSidecar(cfgPath, { execArgv = [], env = {} } = {}) {
-  const proc = spawn(process.execPath, [...execArgv, resolve(__dirname, 'fortuna-sidecar.mjs')], {
+  const proc = spawnTracked([...execArgv, resolve(__dirname, 'fortuna-sidecar.mjs')], {
     env: {
       ...process.env,
       SB_WS_URL: WS_URL,
@@ -290,10 +278,11 @@ async function testSidecar() {
   const cfgDir = mkdtempSync(resolve(tmpdir(), 'fortuna-verify-config-'));
   try {
     await sidecarChecks(cfgDir);
+    assertRunning(sidecarProc, 'Sidecar');
   } finally {
     // Here so a run that dies partway leaves no folder behind. The sidecar and any hold of this
     // suite's own go first, because Windows won't remove a folder with a file open in it.
-    if (sidecarProc) { sidecarProc.kill('SIGKILL'); await waitForExit(sidecarProc); }
+    await stopChild(sidecarProc);
     if (heldConfig !== null) releaseConfig();
     await rm(cfgDir, { recursive: true, force: true }).catch((err) => console.log(`  - couldn't remove ${cfgDir}: ${err.message}`));
   }
@@ -314,8 +303,7 @@ async function sidecarChecks(cfgDir) {
   const isUpdate = (d) => d.type === 'fortuna:update';
   const M = globalThis.FortunaSpinMath;
 
-  // client.next() scans the WHOLE event log; predicates that could also match an
-  // earlier event need a scan of only the events after a recorded mark.
+  // Take a mark before sending any operation whose reply we need to see.
   const mark = () => client.events.length;
   const since = async (at, pred, timeoutMs = 4000) => {
     for (let i = 0; i * 100 < timeoutMs; i++) {
@@ -354,6 +342,19 @@ async function sidecarChecks(cfgDir) {
   const savedAt = (revision, timeoutMs, path) => savedWhen((saved) => saved.revision === revision, timeoutMs, path);
   const strayFiles = async () => (await readdir(cfgDir)).filter((f) => f !== 'config.json');
 
+  let noteProbes = 0;
+  const statusAfter = async (send) => {
+    const at = mark();
+    await send();
+    const probe = `note_${++noteProbes}`;
+    cmd('status', probe);
+    const marker = await client.next((d) => d.command === 'status' && d.value === probe, 2000, at);
+    const from = client.events.indexOf(marker) + 1;
+    await client.next(isStatus, 2000, from);
+    await sleep(100); // the command's own status can land first, so let the probe's reply in
+    return parseStatus(client.events.slice(from).filter(isStatus).at(-1));
+  };
+
   // Startup: the sidecar re-seeds the persisted payload and announces itself.
   const s0 = await client.next(isStatus).then(parseStatus);
   check('sidecar: startup status broadcast', s0.connected === true && s0.entryCount === 0, JSON.stringify(s0));
@@ -361,26 +362,30 @@ async function sidecarChecks(cfgDir) {
   check('sidecar: startup update re-seeds SB global', u0.entries.length === 0 && u0.spin === null);
 
   // addEntry (JSON form) → update carries it, normalized.
+  const atFirst = mark();
   cmd('addEntry', JSON.stringify({ label: 'No jumping', tag: 'bad' }));
-  const u1 = await client.next((d) => isUpdate(d) && d.entries.length === 1);
+  const u1 = await client.next((d) => isUpdate(d) && d.entries.length === 1, 5000, atFirst);
   check('sidecar: addEntry JSON', u1.entries[0].label === 'No jumping' && u1.entries[0].tag === 'bad' && u1.entries[0].source === 'streamer',
     JSON.stringify(u1.entries[0]));
   check('sidecar: entries get ids', typeof u1.entries[0].id === 'string' && u1.entries[0].id.startsWith('e_'));
 
   // addEntry (chat text form with trailing "| tag").
+  const atSecond = mark();
   cmd('addEntry', 'Winner picks the game | good');
-  const u2 = await client.next((d) => isUpdate(d) && d.entries.length === 2);
+  const u2 = await client.next((d) => isUpdate(d) && d.entries.length === 2, 5000, atSecond);
   check('sidecar: addEntry text form parses tag', u2.entries[1].label === 'Winner picks the game' && u2.entries[1].tag === 'good',
     JSON.stringify(u2.entries[1]));
 
   // Untagged addEntry defaults to neutral.
+  const atThird = mark();
   cmd('addEntry', 'Wildcard round');
-  const u3 = await client.next((d) => isUpdate(d) && d.entries.length === 3);
+  const u3 = await client.next((d) => isUpdate(d) && d.entries.length === 3, 5000, atThird);
   check('sidecar: untagged entry defaults neutral', u3.entries[2].tag === 'neutral', u3.entries[2].tag);
 
   // setTag by id.
+  const atTagById = mark();
   cmd('setTag', JSON.stringify({ id: u3.entries[2].id, tag: 'good' }));
-  const u4 = await client.next((d) => isUpdate(d) && d.entries[2]?.tag === 'good');
+  const u4 = await client.next((d) => isUpdate(d) && d.entries[2]?.tag === 'good', 5000, atTagById);
   check('sidecar: setTag by id', u4.entries[2].tag === 'good');
 
   // setTag by label (case-insensitive).
@@ -390,57 +395,61 @@ async function sidecarChecks(cfgDir) {
   check('sidecar: setTag by label', u4Label?.entries[2].tag === 'bad', JSON.stringify(u4Label?.entries[2] ?? null));
 
   // removeEntry by label (case-insensitive).
+  const atByLabel = mark();
   cmd('removeEntry', 'wildcard round');
-  const u5 = await client.next((d) => isUpdate(d) && d.entries.length === 2);
+  const u5 = await client.next((d) => isUpdate(d) && d.entries.length === 2, 5000, atByLabel);
   check('sidecar: removeEntry by label', !u5.entries.some((e) => e.label === 'Wildcard round'));
 
   // setEntries batch replace.
+  const atReplace = mark();
   cmd('setEntries', JSON.stringify([
     { label: 'Alpha', tag: 'good' }, { label: 'Bravo', tag: 'bad' }, { label: 'Charlie' },
   ]));
-  const u6 = await client.next((d) => isUpdate(d) && d.entries.length === 3 && d.entries[0].label === 'Alpha');
+  const u6 = await client.next((d) => isUpdate(d) && d.entries.length === 3 && d.entries[0].label === 'Alpha', 5000, atReplace);
   check('sidecar: setEntries batch replace', u6.entries.map((e) => e.tag).join(',') === 'good,bad,neutral',
     JSON.stringify(u6.entries.map((e) => e.tag)));
 
   // ── Viewer drawing ──
+  const atOpenTwo = mark();
   cmd('openEntries', JSON.stringify({ maxEntries: 2, windowSec: 0 }));
-  const sOpen = await client.next((d) => isStatus(d) && parseStatus(d).entryMode.open).then(parseStatus);
+  const sOpen = await client.next((d) => isStatus(d) && parseStatus(d).entryMode.open, 5000, atOpenTwo).then(parseStatus);
   check('sidecar: openEntries', sOpen.entryMode.open && sOpen.entryMode.maxEntries === 2, JSON.stringify(sOpen.entryMode));
 
   // Chat !entry exactly as a real SB Command trigger fires it: SB's OWN
   // command arg ("!entry") + commandId + rawInput — the action must map it to
   // the sidecar's "entry" command instead of relaying "!entry" verbatim.
+  const atFirstViewer = mark();
   cmd('!entry', '', { commandId: 'trig-1', rawInput: '', user: 'chatter_99', userId: 'u99' });
-  const u7 = await client.next((d) => isUpdate(d) && d.entries.some((e) => e.user === 'chatter_99'));
+  const u7 = await client.next((d) => isUpdate(d) && d.entries.some((e) => e.user === 'chatter_99'), 5000, atFirstViewer);
   const chatE = u7.entries.find((e) => e.user === 'chatter_99');
   check('sidecar: chat entry lands with default tag', chatE.source === 'chat' && chatE.tag === 'good', JSON.stringify(chatE));
 
   // Duplicate userId ignored.
-  const atDupe = mark();
-  cmd('entry', '', { user: 'CHATTER_99_renamed', userId: 'u99' });
-  cmd('!entry', '', { commandId: 'trig-1', rawInput: '', user: 'CHATTER_99_renamed', userId: 'u99' });
-  cmd('status');
-  const sDupe = await since(atDupe, isStatus).then((d) => parseStatus(d));
+  const sDupe = await statusAfter(() => {
+    cmd('entry', '', { user: 'CHATTER_99_renamed', userId: 'u99' });
+    cmd('!entry', '', { commandId: 'trig-1', rawInput: '', user: 'CHATTER_99_renamed', userId: 'u99' });
+  });
   check('sidecar: duplicate userId deduped', sDupe.chatEntryCount === 1, String(sDupe.chatEntryCount));
 
   // Second distinct viewer hits maxEntries → auto-close + ready.
+  const atFullTwo = mark();
   cmd('entry', '', { user: 'pixel_pal', userId: 'u42' });
-  const sFull = await client.next((d) => isStatus(d) && parseStatus(d).ready).then(parseStatus);
+  const sFull = await client.next((d) => isStatus(d) && parseStatus(d).ready, 5000, atFullTwo).then(parseStatus);
   check('sidecar: max entries auto-closes and flags ready', !sFull.entryMode.open && sFull.ready && sFull.chatEntryCount === 2,
     JSON.stringify({ open: sFull.entryMode.open, ready: sFull.ready, chat: sFull.chatEntryCount }));
 
   // Entries while closed are ignored.
-  const atClosed = mark();
-  cmd('entry', '', { user: 'latecomer', userId: 'u77' });
-  cmd('status');
-  const sClosed = await since(atClosed, isStatus).then((d) => parseStatus(d));
+  const sClosed = await statusAfter(() => cmd('entry', '', { user: 'latecomer', userId: 'u77' }));
   check('sidecar: entry while closed ignored', sClosed.chatEntryCount === 2, String(sClosed.chatEntryCount));
 
   // Timed window: open for 1s with no takers → auto-close, ready (entries remain).
+  const atTimed = mark(), openedAt = Date.now();
   cmd('openEntries', JSON.stringify({ maxEntries: 10, windowSec: 1 }));
-  await client.next((d) => isStatus(d) && parseStatus(d).entryMode.open && parseStatus(d).entryMode.windowSec === 1);
-  const sTimed = await client.next((d) => isStatus(d) && !parseStatus(d).entryMode.open && parseStatus(d).ready, 4000).then(parseStatus);
-  check('sidecar: entry window auto-closes on the timer', sTimed.ready === true);
+  const opened = await client.next((d) => isStatus(d) && parseStatus(d).entryMode.open
+    && parseStatus(d).entryMode.windowSec === 1, 5000, atTimed);
+  const sTimed = await client.next((d) => isStatus(d) && !parseStatus(d).entryMode.open
+    && parseStatus(d).entryMode.windowSec === 1 && parseStatus(d).ready, 4000, client.events.indexOf(opened) + 1).then(parseStatus);
+  check('sidecar: entry window auto-closes on the timer', sTimed.ready && Date.now() - openedAt >= 900);
 
   // ── Spin lifecycle ──
   const atSpin = mark();
@@ -509,8 +518,9 @@ async function sidecarChecks(cfgDir) {
   check('sidecar: chat !wheel addEntry maps through the trigger shape',
     uWheelChat && uWheelChat.entries.find((e) => e.label === 'Run it back').tag === 'bad',
     JSON.stringify(uWheelChat?.entries.map((e) => e.label)));
+  const atUndo = mark();
   cmd('removeEntry', 'Run it back');
-  await since(mark() - 1, (d) => isUpdate(d) && !d.entries.some((e) => e.label === 'Run it back'));
+  await client.next((d) => isUpdate(d) && !d.entries.some((e) => e.label === 'Run it back'), 5000, atUndo);
 
   // ── Channel point redeems ──
   // A Reward Redemption trigger attached straight onto the action, as SB fires
@@ -718,20 +728,6 @@ async function sidecarChecks(cfgDir) {
   // ── The error note ──
   // On a hidden launch it's the only record of a failure, so what clears it is someone at
   // the control page acting after it, and nothing that can happen while nobody is looking.
-  let noteProbes = 0;
-  const statusAfter = async (send) => {
-    const at = mark();
-    await send();
-    const probe = `note_${++noteProbes}`;
-    cmd('status', probe);
-    for (let i = 0; i < 40; i++) {
-      const from = client.events.findIndex((d, j) => j >= at && d.command === 'status' && d.value === probe);
-      if (from >= 0 && client.events.slice(from).some(isStatus)) break;
-      await sleep(50);
-    }
-    await sleep(100); // the command's own status can land first, so let the probe's reply in
-    return parseStatus(client.events.filter(isStatus).pop());
-  };
   const NOTE = 'removeEntry: no entry "no_such_note"';
   const fresh = (at) => Math.abs(Date.now() - Date.parse(at)) < 60000;
   const raiseNote = () => statusAfter(() => cmd('removeEntry', 'no_such_note'));
@@ -812,7 +808,7 @@ async function sidecarChecks(cfgDir) {
   const atSettings = mark();
   const revisionBeforeSettings = client.events.filter(isUpdate).pop().revision;
   cmd('setSettings', JSON.stringify({ removeOnDraw: true, defaultChatTag: 'neutral' }));
-  const sSet = await client.next((d) => isStatus(d) && parseStatus(d).settings.removeOnDraw).then(parseStatus);
+  const sSet = await client.next((d) => isStatus(d) && parseStatus(d).settings.removeOnDraw, 5000, atSettings).then(parseStatus);
   check('sidecar: setSettings batch', sSet.settings.removeOnDraw === true && sSet.settings.defaultChatTag === 'neutral',
     JSON.stringify(sSet.settings));
   const uSet = await since(atSettings, isUpdate, 1000);
@@ -2057,76 +2053,43 @@ async function testMockMapping() {
     const at = client.events.length;
     doAction(row.args);
     doAction({ command: '__row_end', value: String(i) });
-    await client.next((d) => d.command === '__row_end' && d.value === String(i));
+    await client.next((d) => d.command === '__row_end' && d.value === String(i), 5000, at);
     const relayed = client.events.slice(at).filter((d) => d.command !== '__row_end');
     check(`mock mapping: ${row.name}`, rowMatches(row, relayed), JSON.stringify(relayed));
   }
   client.ws.close();
 }
 
-function testAction() {
-  console.log('\n[5] Fortuna Command (real C#, stub CPH)');
-  const csc = process.env.WINDIR ? resolve(process.env.WINDIR, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe') : '';
-  if (!csc || !existsSync(csc)) {
-    skipped += ACTION_ROWS.length + 2; // the rows plus the compile and harness checks
-    console.log('  - skipped: the .NET Framework compiler (csc.exe) isn\'t installed');
-    return;
-  }
-  const dir = mkdtempSync(resolve(tmpdir(), 'fortuna-verify-cs-'));
-  try {
-    const exe = resolve(dir, 'harness.exe');
-    const build = spawnSync(csc, ['-nologo', '-r:System.Web.Extensions.dll', `-out:${exe}`,
-      resolve(__dirname, 'tools', 'action-harness.cs'), resolve(__dirname, 'actions', 'fortuna-command.cs')], { encoding: 'utf-8', timeout: 60000 });
-    check('action: compiles as C# 5', build.status === 0, build.stdout || build.error?.message);
-    if (build.status !== 0) return;
-
-    const run = spawnSync(exe, [], { input: JSON.stringify(ACTION_ROWS.map((r) => r.args)), encoding: 'utf-8', timeout: 20000 });
-    // Blocked from starting (antivirus, say) is a skip. A timeout means the action hung.
-    if (run.error && run.error.code !== 'ETIMEDOUT') {
-      skipped += ACTION_ROWS.length + 1; // the rows plus the harness check
-      console.log(`  - skipped: couldn't run the compiled harness (${run.error.message})`);
-      return;
-    }
-    let results = null;
-    try { results = run.status === 0 ? JSON.parse(run.stdout) : null; } catch { /* reported below */ }
-    check('action: harness ran every row', results?.length === ACTION_ROWS.length, run.error?.message || run.stderr || run.stdout);
-    if (results?.length !== ACTION_ROWS.length) return;
-
-    ACTION_ROWS.forEach((row, i) => {
-      const relayed = results[i].broadcasts.map((b) => JSON.parse(b));
-      const wantReturned = row.want !== null || row.ignored === true;
-      check(`action: ${row.name}`, rowMatches(row, relayed) && results[i].returned === wantReturned,
-        `returned ${results[i].returned}: ${results[i].broadcasts.join(' | ') || '(nothing relayed)'}`);
-    });
-  } finally {
-    try { rmSync(dir, { recursive: true, force: true }); } catch { /* AV can hold the exe briefly */ }
-  }
-}
-
 // ── Run ───────────────────────────────────────────────────────────────────────
 
 try {
   await testSpinMath();
-  await startMock();
+  mockProc = await startMock(HTTP_PORT, WS_PORT, GUARD_PORT);
   await testPanelCore();
   await testHttp();
   await testMockMapping();
+  await checkWire(WS_URL, check, mockProc);
   await testSidecar();
+  assertRunning(mockProc, 'Mock');
 } catch (err) {
   fail++;
   console.error(`\nFATAL: ${err.stack || err}`);
 } finally {
-  try { sidecarProc?.kill(); } catch {}
-  try { mockProc?.kill(); } catch {}
+  await stopChild(sidecarProc);
+  await stopChild(mockProc);
 }
 
 // Runs even if a section above died: it needs neither the mock nor the sidecar.
 try {
-  testAction();
+  console.log('\n[5] Fortuna C# actions (stub CPH)');
+  testActions(ACTION_ROWS, rowMatches, check, (count, why) => {
+    skipped += count;
+    console.log('  - skipped: ' + why);
+  });
 } catch (err) {
   fail++;
   console.error(`\nFATAL: ${err.stack || err}`);
 }
 
-console.log(`\n${fail === 0 ? 'ALL GREEN' : 'FAILURES'} — ${pass} passed, ${fail} failed${skipped ? `, ${skipped} skipped` : ''}`);
+console.log(`\n${fail ? 'FAILURES' : skipped ? 'INCOMPLETE' : 'ALL GREEN'} — ${pass} passed, ${fail} failed${skipped ? `, ${skipped} skipped` : ''}`);
 process.exit(fail === 0 ? 0 : 1);
