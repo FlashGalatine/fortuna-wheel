@@ -25,6 +25,7 @@ import { spawnSync } from 'node:child_process';
 import { assertRunning, spawnTracked, startMock, stopChild } from './tools/test-processes.mjs';
 import { testActions } from './tools/action-checks.mjs';
 import { checkWire } from './tools/mock-contract.mjs';
+import { testDelivery } from './tools/sidecar-checks.mjs';
 import { closeSync, constants, mkdtempSync, openSync } from 'node:fs';
 import { mkdir, readdir, readFile, writeFile, rm } from 'node:fs/promises';
 import { connect } from 'node:net';
@@ -340,19 +341,16 @@ async function sidecarChecks(cfgDir) {
     return null;
   };
   const savedAt = (revision, timeoutMs, path) => savedWhen((saved) => saved.revision === revision, timeoutMs, path);
-  const strayFiles = async () => (await readdir(cfgDir)).filter((f) => f !== 'config.json');
+  const stateFiles = async (dir) => (await readdir(dir)).filter((f) => f !== 'fortuna-sidecar.log');
+  const strayFiles = async () => (await stateFiles(cfgDir)).filter((f) => f !== 'config.json');
 
   let noteProbes = 0;
   const statusAfter = async (send) => {
     const at = mark();
     await send();
     const probe = `note_${++noteProbes}`;
-    cmd('status', probe);
-    const marker = await client.next((d) => d.command === 'status' && d.value === probe, 2000, at);
-    const from = client.events.indexOf(marker) + 1;
-    await client.next(isStatus, 2000, from);
-    await sleep(100); // the command's own status can land first, so let the probe's reply in
-    return parseStatus(client.events.slice(from).filter(isStatus).at(-1));
+    cmd('status', JSON.stringify({ requestId: probe }));
+    return parseStatus(await client.next((d) => isStatus(d) && parseStatus(d).result?.requestId === probe, 2000, at));
   };
 
   // Startup: the sidecar re-seeds the persisted payload and announces itself.
@@ -726,8 +724,7 @@ async function sidecarChecks(cfgDir) {
   }
 
   // ── The error note ──
-  // On a hidden launch it's the only record of a failure, so what clears it is someone at
-  // the control page acting after it, and nothing that can happen while nobody is looking.
+  // The dock keeps a failure visible through repeated polls and chat activity.
   const NOTE = 'removeEntry: no entry "no_such_note"';
   const fresh = (at) => Math.abs(Date.now() - Date.parse(at)) < 60000;
   const raiseNote = () => statusAfter(() => cmd('removeEntry', 'no_such_note'));
@@ -772,7 +769,10 @@ async function sidecarChecks(cfgDir) {
     }],
   ]) {
     let proof = true;
-    const after = await statusAfter(async () => { proof = (await send()) ?? true; });
+    const after = await statusAfter(async () => {
+      const response = await send();
+      proof = response === undefined || !!response;
+    });
     check(`sidecar: the note survives ${name}`, !!proof && after.lastError === NOTE && after.lastErrorAt === sRaised.lastErrorAt, JSON.stringify(after));
   }
 
@@ -1176,11 +1176,16 @@ async function sidecarChecks(cfgDir) {
   const LONG_LIST = JSON.stringify(Array.from({ length: 150 }, (_, i) => ({ label: `A long entry to save, number ${i}`, tag: 'good' })));
   const SHORT_LIST = '[{"label":"Short"}]';
   const sendSaves = (pairs) => { for (let i = 0; i < pairs; i++) { cmd('setEntries', LONG_LIST); cmd('setEntries', SHORT_LIST); } };
+  // Consecutive snapshots can coalesce. Require exactly the final revision,
+  // which still has to count every mutation, including those never broadcast.
+  const finalSave = (at, changes) => {
+    const revision = client.events.slice(0, at).filter(isUpdate).at(-1).revision + changes;
+    return client.next((d) => isUpdate(d) && d.revision === revision && d.entries[0]?.label === 'Short', 5000, at);
+  };
   const floodSaves = async (pairs) => {
     const at = mark();
     sendSaves(pairs);
-    for (let i = 0; i < 100 && client.events.slice(at).filter(isUpdate).length < pairs * 2; i++) await sleep(50);
-    return client.events.slice(at).filter(isUpdate).pop();
+    return finalSave(at, pairs * 2);
   };
   let burstFault = '';
   for (let round = 0; round < 10 && !burstFault; round++) {
@@ -1209,8 +1214,7 @@ async function sidecarChecks(cfgDir) {
   for (let i = 0; i < 40; i++) { sendSaves(1); await sleep(40); }
   reading = false;
   await reader;
-  for (let i = 0; i < 100 && client.events.slice(atReads).filter(isUpdate).length < 80; i++) await sleep(50);
-  const lastRead = client.events.slice(atReads).filter(isUpdate).pop();
+  const lastRead = await finalSave(atReads, 80);
   const savedAfterReads = await savedAt(lastRead?.revision, 10000);
   check('sidecar: a read during saves only finds whole ones, and the last save lands after',
     !partialRead && sameEntries(savedAfterReads, lastRead), partialRead || `saved: ${savedAfterReads?.revision}, last: ${lastRead?.revision}`);
@@ -1448,6 +1452,12 @@ async function sidecarChecks(cfgDir) {
       (await readBadCopy()) === DAMAGED && copy === text && !!status?.lastError.includes(`A copy is kept as ${copyName}.`),
       `first copy: ${await readBadCopy()}, this copy: ${copy}, note: ${status?.lastError}`);
   }
+  await killSidecar();
+  await rm(resolve(cfgDir, 'config.json.bad.1'));
+  const { status: reused } = await startOn(cfgPath);
+  check('sidecar: reuse an identical backup beyond a numbering gap',
+    reused?.lastError.includes('A copy is kept as config.json.bad.2.')
+    && !(await strayFiles()).includes('config.json.bad.1') && (await readBadCopy()) === DAMAGED);
 
   // Each of these gets a folder of its own, so it can see every file the sidecar leaves there.
   let cases = 0;
@@ -1456,7 +1466,7 @@ async function sidecarChecks(cfgDir) {
     await mkdir(dir);
     const path = resolve(dir, 'config.json');
     if (text !== undefined) await writeFile(path, text, 'utf-8');
-    return { path, files: async () => (await readdir(dir)).sort().join() };
+    return { path, files: async () => (await stateFiles(dir)).sort().join() };
   };
   const addAndSettle = async (label) => {
     const at = mark();
@@ -1565,8 +1575,8 @@ async function sidecarChecks(cfgDir) {
       && (await readCopy(noEntries)) === SETTINGS_ONLY && (await noEntries.files()) === 'config.json,config.json.bad',
     `${JSON.stringify(sNoEntries)}, files: ${await noEntries.files()}`);
   const { status: sNoEntriesAgain } = await startOn(noEntries.path);
-  check('sidecar: another start on a file with no entries key takes the next name for its copy',
-    !!sNoEntriesAgain?.lastError.includes('A copy is kept as config.json.bad.1.') && (await readCopy(noEntries)) === SETTINGS_ONLY && (await noEntries.files()) === 'config.json,config.json.bad,config.json.bad.1',
+  check('sidecar: repeated settings-only starts keep one copy and identify it',
+    NO_ENTRIES_NOTE.test(sNoEntriesAgain?.lastError) && (await readCopy(noEntries)) === SETTINGS_ONLY && (await noEntries.files()) === 'config.json,config.json.bad',
     `note: ${sNoEntriesAgain?.lastError}, files: ${await noEntries.files()}`);
 
   let misspelled;
@@ -2070,6 +2080,7 @@ try {
   await testMockMapping();
   await checkWire(WS_URL, check, mockProc);
   await testSidecar();
+  await testDelivery(mockProc, WS_URL, GUARD_PORT, check);
   assertRunning(mockProc, 'Mock');
 } catch (err) {
   fail++;

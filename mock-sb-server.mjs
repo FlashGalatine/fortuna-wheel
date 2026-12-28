@@ -226,15 +226,32 @@ const actionIds = new Map(['Fortuna Command', 'Fortuna Push'].map((name) => [nam
 // each run has its own arguments. Overlap models two runs sharing the latest set.
 let conditions = {};
 const latest = new Map();
-if (process.send) process.on('message', ({ type, options }) => {
-  if (type !== 'conditions') return;
-  conditions = options;
+const traffic = [];
+let sender;
+if (process.send) process.on('message', ({ type, options, events }) => {
+  if (type === 'conditions') {
+    traffic.length = 0;
+    conditions = options;
+  } else if (type === 'traffic') {
+    process.send({ type, calls: traffic });
+    return;
+  } else if (type === 'events') {
+    // Deliver a batch in the same turn, as if the actions have already run.
+    for (const data of events) broadcast(customEvent(JSON.stringify(data)));
+  } else if (type === 'disconnect') {
+    sender?.terminate();
+  } else return;
   process.send({ type });
 });
 
 function queueAction(ws, m) {
   const name = m.action?.name;
   const options = conditions;
+  if (m.args?.fortunaPayload || m.args?.fortunaCommand === '__status') {
+    sender = ws;
+    if (options.trace) traffic.push({ at: Date.now(), name, id: m.id, args: m.args });
+    if (options.stray) ws.send(JSON.stringify({ id: 'unrelated', status: 'ok' }));
+  }
   const reply = (result) => {
     if (options.withhold === name) return;
     const send = () => {

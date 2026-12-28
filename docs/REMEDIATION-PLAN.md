@@ -91,6 +91,8 @@ A disposable copy of the suite still passed all 398 checks after omitting the re
 
 ### Sprint 2 · Deliver consistent sidecar state
 
+**28 December 2026 · Sidecar checks passed.** FOR-01, FOR-09, FOR-10 and FOR-18 passed the isolated Windows run with **445/445 standard and 31/31 render checks**, including delayed, unrelated and absent receipts, a backlogged reveal, a failed action, reconnect, both limits, clean stop, quiet renewal, repeated damaged starts and a missing pong. The legacy command arguments remain alongside the reserved pair. [Identified results](PROTOCOL.md#fortunastatus--ephemeral-sidecar-status) and the untimed deadline are available for Sprints 3 and 4. This run used the mock. Keep installation and real chat verification separate.
+
 - **FOR-01.** Close the drawing and start a spin as one state change. Keep one send in flight, release it on a matching receipt or an 800 ms timeout and discard unsent work on disconnect. Combine only snapshots that replace earlier ones. Keep the spin start, reveal and command outcomes. A queue receipt still leaves execution unconfirmed.
 - **FOR-18.** Check both limits on open and whenever the list changes. Refuse an already full drawing or close it immediately with a reason. Close on the last available slot even when manual entries take up space. Preserve the list and make readiness, timer, status and banner agree.
 - **FOR-09 and FOR-10.** Keep one backup per distinct damaged file, retain the existing save protections and test repeated starts. Escape control characters and cap the local log at about 1 MB. Exclude logs from Git. Report port conflicts accurately. Use a handshake timeout and a 20-second ping to detect stalled connections.

@@ -144,8 +144,12 @@ costs the points.
 ### 4. Run the sidecar
 
 Double-click `start-fortuna.bat` (installs deps on first run), or
-`npm ci --omit=dev && npm run sidecar`. A single-instance guard on :7493 makes double
-launches harmless.
+`npm ci --omit=dev && npm run sidecar`. Fortuna needs guard port 7493.
+If it is in use, check which program holds it before starting another copy.
+For a hidden start, check `fortuna-sidecar.log` beside your config. It keeps
+about 1 MiB of recent output, including viewer names and wheel labels. Keep
+it private. Use Ctrl+C for an orderly stop so Fortuna can close an open
+drawing and save the current list.
 
 ### 5. OBS sources
 
@@ -170,9 +174,11 @@ launches harmless.
    stays on the winner until the next change to it, which clears the card and shows
    the current list. A viewer's `!entry` or a drawing closing itself doesn't count.
    Changes made during a spin go on the next wheel.
-3. **Viewer drawings**: set max entries and/or a time window, click *Open
-   entries*, and chat joins with `!entry`. When it fills up or times out the
-   Spin button pulses — the spin itself stays in your hands.
+3. **Viewer drawings** — Set the viewer cap and time window, click *Open
+   entries*, and have viewers use `!entry`. Existing viewer entries count
+   toward the cap. All entries count toward the 200-slice wheel. A drawing
+   closes when either limit is reached or time runs out. The Spin button
+   pulses when a drawing is ready. You decide when to spin.
 
 ## Dev / verification
 
