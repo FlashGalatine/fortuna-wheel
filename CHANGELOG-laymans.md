@@ -1,3 +1,13 @@
+# What's New in 1.0.20
+
+*2026-12-28*
+
+**Give Fortuna its own blocking queue.** Follow [step 2 of setup](README.md#2-the-two-actions) for both Fortuna actions. This helps prevent two quick entries from using the same viewer's name. The queue change alone requires no new paste.
+
+This release also includes the earlier wheel alignment and save fixes. Update the files, restart the sidecar and refresh the wheel and control page. Check the cap and countdown when opening a drawing. The fix for a status refresh replacing those values is still pending.
+
+---
+
 # What's New in 1.0.12
 
 *Released: November 1, 2026*
