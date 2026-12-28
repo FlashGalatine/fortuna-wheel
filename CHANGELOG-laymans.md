@@ -1,3 +1,11 @@
+# What's New in 1.0.22
+
+*2026-12-28*
+
+**Stronger checks for wheel updates.** The tests now catch a missing removal, a late timer and a silent wheel. They leave other programs using their test ports alone. The Windows starter skips the browser test tools on first install. No action needs to be pasted again.
+
+---
+
 # What's New in 1.0.20
 
 *2026-12-28*
