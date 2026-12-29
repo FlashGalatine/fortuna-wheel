@@ -4,8 +4,9 @@
 //   window.FORTUNA_EFFECTS[tag]({ canvas, entry, durationMs, vars })
 //
 // when a spin reveals, where `tag` is the drawn entry's good|bad|neutral tag.
-// Each effect returns a cancel function; wheel.js cancels the running effect
-// when the next update arrives. To replace an effect, load ANOTHER script after
+// Return a cleanup function. The wheel calls it when the reveal is hidden
+// or a new effect replaces this one. A replay or update that keeps the same
+// reveal visible leaves it running. To override a tag, load a script after
 // this one and reassign the key:
 //
 //   <script src="effects.js"></script>

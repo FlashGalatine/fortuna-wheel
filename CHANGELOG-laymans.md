@@ -1,3 +1,22 @@
+# Coming in the next update
+
+- The dock waits for your saved limits before opening entries. Spin waits until the list matches the wheel.
+- A missed wheel update can recover automatically. A rejected tag change goes back to its confirmed value, and late replies leave newer edits alone.
+- The eight-ball example keeps a dismissed answer hidden. You can generate the three documentation screenshots again.
+- If you use automatic startup, update **Fortuna Sidecar Start** and keep your local folder path. It now checks that Node can load the connection library.
+
+---
+
+# What's New in 1.0.34
+
+*2026-12-28*
+
+- **Update the wheel's connection library in each folder.** Stop the sidecar, update the files and run `npm ci --omit=dev`. Restart the sidecar for the channel you plan to use. If your Streamer.bot actions already match 1.0.31, you can keep them.
+- Follow the [operator guide](docs/OPERATIONS.md) to practice a draw, switch channels without mixing wheels or restore a backup.
+- Check how viewer names, manual entries and drawing limits interact. Learn what to do if the dock loses contact or the result appears before the wheel stops.
+
+---
+
 # What's New in 1.0.31
 
 *2026-12-28*

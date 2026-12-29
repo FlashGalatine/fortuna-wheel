@@ -1,10 +1,8 @@
 // spin-math — the deterministic spin animation math, shared verbatim between
 // the overlay (plain <script>) and verify.mjs (evaluated in Node). The sidecar
-// decides the outcome ONCE ({selectedIndex, seed, durationMs, extraSpins,
-// startedAt}); every overlay derives the IDENTICAL animation from those numbers,
-// so multiple OBS sources all land on the same slice at the same moment. Nothing
-// here may use Math.random() or Date.now() for the target — only for nothing at
-// all, in fact: it's all pure functions.
+// decides the outcome once. For a given spin and elapsed time each overlay
+// computes the same angle. Matching the timing across sources requires
+// synchronized clocks. Keep these functions pure. Callers supply the time.
 
 (function (root) {
   'use strict';

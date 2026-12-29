@@ -1,6 +1,6 @@
 {
   "name": "fortuna-wheel",
-  "version": "1.0.31",
+  "version": "1.0.34",
   "description": "Fortuna — a Wheel of Fate randomizer browser-source overlay, driven by Streamer.bot",
   "type": "module",
   "license": "MIT",
@@ -16,7 +16,7 @@
     "shots": "node tools/shots.mjs"
   },
   "dependencies": {
-    "ws": "^8.18.0"
+    "ws": "^8.23.4"
   },
   "devDependencies": {
     "playwright-core": "1.65.1"
