@@ -249,10 +249,83 @@ export async function testDelivery(mock, url, guard, check) {
       guardServer.close();
     }
     await testSocketRecovery(start, check);
+    await testInstance(folder, start, check);
   } finally {
     await stopChild(child);
     await reset({ trace: false });
     await rm(folder, { recursive: true, force: true });
+  }
+}
+
+// These loopback sockets deliberately reuse an instance ID. Two Streamer.bot
+// profiles copied from one folder can share that ID but have different names.
+export async function testInstance(folder, start, check) {
+  const name = 'Wheel A';
+  const marker = resolve(folder, 'instance-name.txt');
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await once(server, 'listening');
+  const url = 'ws://127.0.0.1:' + server.address().port + '/';
+  const connections = [];
+  server.on('connection', (ws) => {
+    const messages = [];
+    connections.push({ ws, messages });
+    ws.on('message', (raw) => {
+      const m = JSON.parse(raw);
+      messages.push({ ...m, name: m.action?.name });
+      if (ws.readyState === ws.OPEN) ws.send(JSON.stringify({ id: m.id, status: 'ok' }));
+    });
+    ws.on('error', () => {});
+  });
+  const hello = (conn, name) => conn.ws.send(JSON.stringify({ request: 'Hello', info: { instanceId: 'same', name } }));
+  const until = async (predicate, timeout = 2000) => {
+    const end = Date.now() + timeout;
+    while (!predicate() && Date.now() < end) await wait(20);
+    return predicate();
+  };
+  let child;
+  try {
+    await writeFile(marker, '\uFEFF' + name + '\r\n');
+    const text = JSON.stringify({ entries: manual(2) });
+    await writeFile(resolve(folder, 'config.json'), text);
+    child = start(url);
+    if (!await until(() => connections[0])) throw new Error('Missing first profile connection');
+    const first = connections[0];
+    first.ws.send(JSON.stringify({ event: { source: 'General', type: 'Custom' }, data: command('clearEntries', 'all') }));
+    await wait(160);
+    check('profiles: no subscription, push or command before Hello',
+      first.messages.length === 0 && await readFile(resolve(folder, 'config.json'), 'utf8') === text);
+    hello(first, name);
+    const seeded = await until(() => first.messages.length >= 3);
+    check('profiles: matching Hello subscribes and replays the right wheel once',
+      seeded && first.messages[0].request === 'Subscribe'
+      && updates(first.messages.slice(1)).length === 1 && updates(first.messages.slice(1))[0].entries.length === 2
+      && statuses(first.messages.slice(1)).length === 1);
+    first.ws.terminate();
+    if (!await until(() => connections[1], 5500)) throw new Error('Missing second profile connection');
+    const second = connections[1];
+    hello(second, name + ' other');
+    check('profiles: a different name on reconnect receives nothing and releases the guard',
+      await until(() => child.exitCode !== null) && child.exitCode !== 0 && second.messages.length === 0);
+    await stopChild(child);
+
+    child = start(url);
+    if (!await until(() => connections[2])) throw new Error('Missing fresh connection');
+    const silent = connections[2];
+    check('profiles: a silent peer receives nothing and is retried',
+      !!await until(() => connections[3], 10500) && silent.messages.length === 0 && silent.ws.readyState === silent.ws.CLOSED);
+    if (connections[3]) hello(connections[3], undefined);
+    check('profiles: missing name cannot receive the saved draw',
+      await until(() => child.exitCode !== null) && child.exitCode !== 0 && connections[3]?.messages.length === 0);
+    await stopChild(child);
+
+    await writeFile(marker, '  \n');
+    child = start(url);
+    check('profiles: a blank instance file fails before connecting',
+      await until(() => child.exitCode !== null) && child.exitCode !== 0 && connections.length === 4);
+  } finally {
+    await stopChild(child);
+    for (const ws of server.clients) ws.terminate();
+    server.close();
   }
 }
 

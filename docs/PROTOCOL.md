@@ -15,6 +15,17 @@ before clearing an edit. It discards the outbound queue on disconnect.
 shortcuts fall back to loopback port 8080. An explicit `window.__SB_WS_URL`
 takes precedence. Socket construction failures follow the reconnect delay.
 
+## Connection check
+
+A sidecar with `instance-name.txt` beside its active config waits for the
+Streamer.bot WebSocket `Hello` on every connection. It requires an exact
+`info.name` match before subscribing, processing commands or sending actions.
+A mismatched or missing name stops that sidecar. A missing Hello times out
+after five seconds and reconnects. An empty, multiline or unreadable name
+file stops startup. Without a file the original immediate subscription
+remains available. This check prevents accidental profile mix-ups. It does
+not authenticate the server.
+
 ## The two Streamer.bot actions
 
 | Action (exact name) | Role |

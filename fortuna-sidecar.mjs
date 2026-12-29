@@ -97,6 +97,8 @@ let savesHeld = false; // config.json couldn't be read or copied, so nothing may
 let tempText = null; // what config.json.tmp holds after a refused rename, so a retry can reuse it
 
 let sbWs = null;
+let expectedInstance = null;
+let sbReady = false;
 let sbReconnectTimer = null;
 let sbMsgId = 0;
 
@@ -822,12 +824,35 @@ function dispatch(name, value, user, userId, origin) {
 
 // ── Streamer.bot WS client ────────────────────────────────────────────────────
 
+// A saved wheel belongs to one installation even when several installations
+// take turns on the same port. Copied profiles can have identical instance IDs.
+async function readInstanceName() {
+  let value;
+  try {
+    value = (await readFile(resolve(dirname(CONFIG_PATH), 'instance-name.txt'), 'utf8')).trim();
+  } catch (err) {
+    if (err.code === 'ENOENT') return null; // Single-installation default.
+    throw err;
+  }
+  if (!value || /[\r\n\0]/.test(value)) throw new Error('Expected one non-empty Streamer.bot instance name.');
+  return value;
+}
+
 function connectSb() {
   if (stopping || sbWs) return;
   try {
     const ws = new WebSocket(SB_WS_URL, { handshakeTimeout: 5000 });
     sbWs = ws;
-    let ping;
+    let ping, helloTimer;
+    const subscribe = () => {
+      clearTimeout(helloTimer);
+      sbReady = true;
+      // Subscribe uses a lowercase key even though delivered events say General.
+      ws.send(JSON.stringify({ request: 'Subscribe', id: String(++sbMsgId), events: { general: ['Custom'] } }));
+      log('Connected to Streamer.bot');
+      pushUpdate(true);
+      pushStatus(true);
+    };
     let alive = true;
     ws.on('pong', () => { alive = true; });
     ws.on('open', () => {
@@ -837,15 +862,17 @@ function connectSb() {
         alive = false;
         ws.ping();
       }, 20000);
-      // Subscribe uses a lowercase key even though delivered events say General.
-      ws.send(JSON.stringify({ request: 'Subscribe', id: String(++sbMsgId), events: { general: ['Custom'] } }));
-      log('Connected to Streamer.bot');
-      pushUpdate(true);
-      pushStatus(true);
+      if (!expectedInstance) { subscribe(); return; }
+      helloTimer = setTimeout(() => {
+        log('No Streamer.bot Hello received for the selected instance. Retrying.');
+        ws.terminate();
+      }, 5000);
     });
     ws.on('close', () => {
+      clearTimeout(helloTimer);
       clearInterval(ping);
       if (ws !== sbWs) return;
+      sbReady = false;
       discardPending();
       sbWs = null;
       scheduleSbReconnect();
@@ -855,6 +882,18 @@ function connectSb() {
       if (ws !== sbWs) return;
       let m;
       try { m = JSON.parse(raw.toString()); } catch { return; }
+      if (!sbReady) {
+        if (stopping || ws.readyState !== WebSocket.OPEN || m?.request !== 'Hello') return;
+        if (m.info?.name !== expectedInstance) {
+          log('Streamer.bot does not match instance-name.txt. Stopping without sending this wheel.');
+          process.exitCode = 1;
+          ws.terminate();
+          void shutdown();
+          return;
+        }
+        subscribe();
+        return;
+      }
       if (m?.id && !m.event) { finishAction(m); return; }
       if (stopping) return;
       if (!(m && m.event && m.event.source === 'General' && m.event.type === 'Custom')) return;
@@ -905,7 +944,7 @@ function discardPending() {
 }
 
 function nextAction() {
-  if (sending || !pending.length || sbWs?.readyState !== WebSocket.OPEN) return;
+  if (!sbReady || sending || !pending.length || sbWs?.readyState !== WebSocket.OPEN) return;
   const item = pending.shift();
   const id = String(++sbMsgId);
   const timer = setTimeout(() => finishAction({ id, status: 'timeout' }), 800);
@@ -938,7 +977,7 @@ function finishAction(reply) {
 }
 
 function doAction(name, args, keep) {
-  if (sbWs?.readyState !== WebSocket.OPEN) return;
+  if (!sbReady || sbWs?.readyState !== WebSocket.OPEN) return;
   // Replace only pending snapshots of the same kind. Never move a later
   // snapshot across an outcome, spin start or reveal.
   if (!keep) {
@@ -1017,8 +1056,41 @@ function acquireGuard() {
   });
 }
 
+async function shutdown() {
+  if (stopping) return;
+  stopping = true;
+  log('shutting down');
+  clearTimeout(sbReconnectTimer);
+  clearTimeout(revealTimer);
+  clearTimeout(windowTimer);
+  clearInterval(leaseTimer);
+  // Save and network cleanup share a deadline. A missing receipt or a stalled
+  // write must never hold the process open indefinitely.
+  setTimeout(() => { log('stopping with the last change unsaved'); process.exit(process.exitCode ?? 0); }, SHUTDOWN_SAVE_WAIT_MS);
+  if (config.entryMode.open || activeSpin) {
+    const interrupted = !!activeSpin;
+    activeSpin = null;
+    stopDrawing('shutdown');
+    raiseRevision(!interrupted);
+    persist();
+    pushUpdate(true);
+    pushStatus(true);
+  }
+  const started = Date.now();
+  while ((sending || pending.length) && Date.now() - started < 1700) await sleep(20);
+  try { sbWs?.close(); } catch {}
+  await saveLoop;
+  process.exit(process.exitCode ?? 0);
+}
+
 async function main() {
   log(`Fortuna sidecar starting (config: ${CONFIG_PATH})`);
+  try {
+    expectedInstance = await readInstanceName();
+  } catch (err) {
+    log('Cannot use instance-name.txt: ' + err.message);
+    process.exit(1);
+  }
   await acquireGuard();
   await loadConfig();
   // The last stop for whatever nothing above catches, now that there's a wheel to keep up. A
@@ -1029,32 +1101,6 @@ async function main() {
   process.on('uncaughtException', backstop);
   process.on('unhandledRejection', backstop);
   connectSb();
-  const shutdown = async () => {
-    if (stopping) return;
-    stopping = true;
-    log('shutting down');
-    clearTimeout(sbReconnectTimer);
-    clearTimeout(revealTimer);
-    clearTimeout(windowTimer);
-    clearInterval(leaseTimer);
-    // Save and network cleanup share a deadline. A missing receipt or a stalled
-    // write must never hold the process open indefinitely.
-    setTimeout(() => { log('stopping with the last change unsaved'); process.exit(0); }, SHUTDOWN_SAVE_WAIT_MS);
-    if (config.entryMode.open || activeSpin) {
-      const interrupted = !!activeSpin;
-      activeSpin = null;
-      stopDrawing('shutdown');
-      raiseRevision(!interrupted);
-      persist();
-      pushUpdate(true);
-      pushStatus(true);
-    }
-    const started = Date.now();
-    while ((sending || pending.length) && Date.now() - started < 1700) await sleep(20);
-    try { sbWs?.close(); } catch {}
-    await saveLoop;
-    process.exit(0);
-  };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
   process.on('SIGHUP', shutdown); // closing the console window, which Windows allows about 10 seconds

@@ -164,6 +164,14 @@ about 1 MiB of recent output, including viewer names and wheel labels. Keep
 it private. Use Ctrl+C for an orderly stop so Fortuna can close an open
 drawing and save the current list.
 
+**When two installations take turns on the same ports**, give each one
+a separate folder, including its own `config.json`. In each folder put the
+exact Streamer.bot instance name on one line in `instance-name.txt` beside
+the active configuration. Use different names. Restart the sidecar after
+changes. A mismatched name stops the sidecar before it can send a wheel.
+Stop the previous sidecar before switching, then verify the intended list
+and last result in the dock. Keep both local files out of Git.
+
 ### 5. OBS sources
 
 - **Wheel overlay**: Browser source → `http://127.0.0.1:7474/fortuna-overlay/wheel.html`
