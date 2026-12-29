@@ -2,6 +2,7 @@
 // but writes pretty framing shots into docs/. Run: npm run shots
 // First time: npm ci
 
+import { openDrawing } from './render-fixtures.mjs';
 import { assertRunning, startMock, stopChild } from './test-processes.mjs';
 import { readFile, mkdir } from 'node:fs/promises';
 import { resolve, dirname } from 'node:path';
@@ -38,7 +39,7 @@ try {
   // Idle wheel with the entries banner up.
   await fetch(`${HTTP}/mock/push`, {
     method: 'POST',
-    body: JSON.stringify({ ...sample, entryMode: { ...sample.entryMode, open: true } }),
+    body: JSON.stringify(openDrawing(sample)),
   });
   let page = await browser.newPage({ viewport: { width: 1920, height: 1080 } });
   await page.goto(`${HTTP}/fortuna-overlay/wheel.html?sbport=${WS_PORT}`);

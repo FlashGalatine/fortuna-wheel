@@ -149,8 +149,12 @@ page decides everything visual. A complete, working 8-ball:
   const ball = document.getElementById('ball');
   const answer = document.getElementById('answer');
   let timer = null;
+  let latest = null;
   window.addEventListener('fortuna:update', (e) => {
-    const spin = e.detail.spin;
+    // Ignore an old replay before it can reset the current answer or timer.
+    if (window.__FORTUNA_IS_OLDER(latest, e.detail)) return;
+    latest = e.detail;
+    const spin = latest.spin;
     clearTimeout(timer);
     ball.classList.remove('shaking', 'revealed');
     if (!spin) return;                               // only before the first draw
