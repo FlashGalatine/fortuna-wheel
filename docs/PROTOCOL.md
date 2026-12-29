@@ -4,6 +4,17 @@ Everything rides Streamer.bot's `General.Custom` channel as JSON broadcast with
 `CPH.WebsocketBroadcastJson`, keyed by a `type` field. panel-core.js re-dispatches
 each payload as a same-named window `CustomEvent` (detail = the payload object).
 
+The transport also emits two local browser events. `fortuna:connection`
+reports `online` and any discarded tokens on disconnect. `fortuna:receipt`
+reports the local send token, action name, command, status, optional error
+and the returned queue name. A receipt timeout leaves execution uncertain.
+The dock waits for the matching [sidecar result](#fortunastatus--ephemeral-sidecar-status)
+before clearing an edit. It discards the outbound queue on disconnect.
+
+`?sbport=` accepts one to five decimal digits in the range 1–65535. Invalid
+shortcuts fall back to loopback port 8080. An explicit `window.__SB_WS_URL`
+takes precedence. Socket construction failures follow the reconnect delay.
+
 ## The two Streamer.bot actions
 
 | Action (exact name) | Role |
@@ -200,6 +211,17 @@ This reports the operation in sidecar memory. Saving the file and relaying
 the overlay are separate steps. No result is stored in the replay. A later
 status without an identified command carries `result: null`.
 
+Match the result separately from the snapshot. A late result can settle
+the same pending request without replacing a newer status or draft.
+A rejected tag edit reverts to the last reported row. Highlighted tags
+are unconfirmed. Check the list after a timeout or disconnect.
+
+Open entries and the settings controls wait for a valid status on each
+connection. Spin also requires the current list, matching revision and
+entry count, and no unresolved tag edit or replay fault. When present,
+`updateAt` sets the earliest acceptable list timestamp. An untimed
+drawing may renew that timestamp without changing revision.
+
 ```json
 { "type": "fortuna:status", "connected": true,
   "generatedAt": "2026-07-16T20:04:57.000Z", "revision": 12,
@@ -248,5 +270,6 @@ at the end of the text, and is `null` when the text holds only standing notes.
 
 ## `fortuna:error`
 
-`{ "type": "fortuna:error", "message": "…" }` — broadcast by the C# actions'
-catch blocks so action-side failures are visible, not silent.
+`{ "type": "fortuna:error", "message": "…" }` is broadcast by the C#
+actions' catch blocks. The dock shows the error without attributing it to
+a specific command. It may come from another dock, chat or a replay.

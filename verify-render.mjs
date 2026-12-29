@@ -6,7 +6,8 @@
 // control-render.png (gitignored). Run: npm run verify:render
 // First time: npm ci
 
-import { assertRunning, spawnTracked, startMock, stopChild } from './tools/test-processes.mjs';
+import { assertRunning, mockMessage, spawnTracked, startMock, stopChild } from './tools/test-processes.mjs';
+import { testControls } from './tools/control-checks.mjs';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { resolve, dirname } from 'node:path';
@@ -57,6 +58,7 @@ try {
     try { browser = await chromium.launch({ channel }); break; } catch { /* next */ }
   }
   if (!browser) throw new Error('no system Edge/Chrome and no bundled Chromium — run: npx playwright-core install chromium');
+  await testControls(browser, HTTP, check);
 
   // ── Scene 1: idle wheel with 8 fixture entries ──
   {
@@ -295,6 +297,42 @@ try {
     await control.click('#btn-add');
     await control.waitForFunction(() => !document.querySelector('#status .err'), null, { timeout: 5000 }).catch(() => {});
     check('control: a click that works clears the note', (await note()).length === 0, JSON.stringify(await note()));
+    await control.fill('#max-entries', '50');
+    await control.press('#max-entries', 'Tab');
+    await control.fill('#window-sec', '1');
+    await control.press('#window-sec', 'Tab');
+    await control.click('#btn-open');
+    await control.waitForFunction(() => document.querySelector('#status').textContent.includes('OPEN') && !document.querySelector('.dirty'));
+    check('control: confirmed limits appear in the dock and overlay banner',
+      (await page.locator('#entries-count').innerText()).includes('/ 50')
+        && await control.inputValue('#max-entries') === '50' && await control.inputValue('#window-sec') === '1');
+    await control.waitForSelector('body.ready .ready-banner', { timeout: 4000 });
+    check('control: a timed window actually expires on the sidecar',
+      (await control.innerText('#status')).includes('closed') && await page.locator('#entries-banner').isHidden());
+    // The list and status travel via two actions. Keep the actual dock
+    // connected while one fails, then prove both it and replay recover.
+    const conditions = (options) => mockMessage(mock, 'conditions', { options });
+    try {
+      await conditions({ reject: 'Fortuna Push' });
+      await control.fill('#new-label', 'Waiting for Push');
+      await control.click('#btn-add');
+      await control.waitForFunction(() => document.querySelector('#status').textContent.includes('could not run Fortuna Push'), null, { timeout: 5000 });
+      check('control: a saved addition missing from replay blocks Spin and the ready banner',
+        await control.isDisabled('#btn-spin') && !await control.isVisible('.ready-banner')
+          && await control.isVisible('#replay-note') && await control.locator('.entry').count() === 1);
+      await conditions({});
+      await control.waitForSelector('body.ready .ready-banner', { timeout: 15000 });
+      check('control: successful publication restores the full drawing without a second Add',
+        await control.isEnabled('#btn-spin') && !await control.isVisible('#replay-note')
+          && (await control.locator('.entry .lbl').allTextContents()).join('|') === 'Back to work|Waiting for Push');
+      await control.reload();
+      await control.waitForSelector('#btn-spin:enabled', { timeout: 5000 });
+      check('control: reloading after recovery gives the same list and saved limits',
+        (await control.locator('.entry .lbl').allTextContents()).join('|') === 'Back to work|Waiting for Push'
+          && await control.inputValue('#max-entries') === '50' && await control.inputValue('#window-sec') === '1');
+    } finally {
+      await conditions({});
+    }
     await control.close();
 
     // Hand-delivered updates, for the two cases the sidecar can't produce on demand.

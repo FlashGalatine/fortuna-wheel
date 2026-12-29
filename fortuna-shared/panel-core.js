@@ -11,6 +11,8 @@
 //                     on commands; the control page reads command "__status", whose value
 //                     is the status JSON (docs/PROTOCOL.md). No top-level fortuna:status is sent.
 //   fortuna:error   — action-side failure (detail = { message })
+//   fortuna:connection — local connection state and discarded request tokens
+//   fortuna:receipt — acceptance, timeout or failure for the local request
 //
 // Streamer.bot has no state-on-connect replay. We recreate it: after the
 // Subscribe is acknowledged we fire a DoAction naming the push action, which
@@ -27,9 +29,22 @@
 (() => {
   'use strict';
 
+  // A dated reset can have a lower revision than an undated legacy replay.
+  // Use revisions only at equal times or when neither snapshot has a date.
+  window.__FORTUNA_IS_OLDER = (previous, next) => {
+    if (!previous) return false;
+    const before = Date.parse(previous.generatedAt);
+    const after = Date.parse(next.generatedAt);
+    if (Number.isFinite(before) !== Number.isFinite(after)) return Number.isFinite(before);
+    if (Number.isFinite(before) && before !== after) return after < before;
+    return (next.revision ?? 0) < (previous.revision ?? 0);
+  };
+
   const q = (() => { try { return new URLSearchParams(location.search); } catch { return new URLSearchParams(''); } })();
-  const WS_URL = window.__SB_WS_URL
-    || (q.get('sbport') ? `ws://127.0.0.1:${q.get('sbport')}/` : 'ws://127.0.0.1:8080/');
+  const shortcut = q.get('sbport') || '';
+  const port = /^\d{1,5}$/.test(shortcut) && Number(shortcut) >= 1 && Number(shortcut) <= 65535
+    ? Number(shortcut) : 8080;
+  const WS_URL = window.__SB_WS_URL || `ws://127.0.0.1:${port}/`;
   const SYNC_ACTION = (typeof window.__SB_SYNC_ACTION === 'string')
     ? window.__SB_SYNC_ACTION
     : 'Fortuna Push';
@@ -54,80 +69,79 @@
     window.dispatchEvent(new CustomEvent(d.type, { detail: d }));
   }
 
+  const signal = (type, detail) => window.dispatchEvent(new CustomEvent(type, { detail }));
+
   function connect() {
     log('connecting to', WS_URL);
-    ws = new WebSocket(WS_URL);
-
-    let subId = null;
-    let syncFired = false;
-    let syncTimer = null;
-
+    let socket;
+    try {
+      socket = new WebSocket(WS_URL);
+    } catch {
+      setOffline(true);
+      signal('fortuna:connection', { online: false, reason: 'Could not open the WebSocket.' });
+      scheduleReconnect();
+      return;
+    }
+    ws = socket;
+    let subId;
+    let synced = false;
+    let syncTimer;
     function fireSync() {
-      if (syncFired) return;
-      syncFired = true;
-      if (syncTimer) { clearTimeout(syncTimer); syncTimer = null; }
-      if (!SYNC_ACTION) return;
-      log('requesting state via DoAction', JSON.stringify(SYNC_ACTION));
-      ws.send(JSON.stringify({
-        request: 'DoAction',
-        id: String(++msgId),
-        action: { name: SYNC_ACTION },
-        args: { reason: 'overlay-connect' },
-      }));
+      if (synced || ws !== socket || socket.readyState !== WebSocket.OPEN) return;
+      synced = true;
+      clearTimeout(syncTimer);
+      setOffline(false);
+      if (SYNC_ACTION) window.__FORTUNA_DO_ACTION(SYNC_ACTION, { reason: 'overlay-connect' });
+      signal('fortuna:connection', { online: true });
     }
 
-    ws.onopen = () => {
+    socket.onopen = () => {
       reconnectDelay = RECONNECT_BASE_MS;
-      setOffline(false);
-
-      // The event-SOURCE key is LOWERCASE ('general') in the Subscribe request even
-      // though delivered events carry a capitalized source ('General'). This
-      // asymmetry is per Streamer.bot's docs; capital 'General' here silently
-      // receives nothing.
+      // Subscribe requires lowercase general. Delivery uses General.
       subId = String(++msgId);
-      ws.send(JSON.stringify({ request: 'Subscribe', id: subId, events: { general: ['Custom'] } }));
-      log('sent Subscribe (id', subId + '); waiting for ack before sync');
-
-      syncTimer = setTimeout(fireSync, SYNC_FALLBACK_MS);
+      try {
+        socket.send(JSON.stringify({ request: 'Subscribe', id: subId, events: { general: ['Custom'] } }));
+        syncTimer = setTimeout(fireSync, SYNC_FALLBACK_MS);
+      } catch { socket.close(); }
     };
 
-    ws.onmessage = (evt) => {
+    socket.onmessage = (evt) => {
+      if (ws !== socket) return;
       let m;
       try { m = JSON.parse(evt.data); } catch { return; }
-
-      // Subscribe acknowledgement (response carrying our id, not an event) → now
-      // safe to ask for the state re-broadcast.
-      if (m && m.id && m.id === subId && !m.event) {
-        log('Subscribe ack:', m.status || '(no status field)');
-        fireSync();
+      if (m?.id && !m.event) {
+        if (m.id === subId) {
+          if (m.status === 'error') {
+            signal('fortuna:receipt', { name: 'Subscribe', status: 'error', error: m.error });
+            clearTimeout(syncTimer);
+            socket.close();
+          } else fireSync();
+        } else if (m.id === inFlight?.packet.id) {
+          finish(m);
+        }
         return;
       }
-
-      // Ack for the in-flight queued DoAction → release the next one.
-      if (m && m.id && m.id === inFlightId && !m.event) { advanceQueue(); return; }
-
-      // The payload we care about: General.Custom broadcasts.
-      if (m && m.event && m.event.source === 'General' && m.event.type === 'Custom') {
+      if (m?.event?.source === 'General' && m.event.type === 'Custom') {
         let d = m.data;
-        if (typeof d === 'string') { try { d = JSON.parse(d); } catch { /* leave as string */ } }
-        if (!d || typeof d !== 'object' || !d.type) { log('General.Custom with no data.type — ignored'); return; }
-        log('General.Custom →', d.type);
+        if (typeof d === 'string') { try { d = JSON.parse(d); } catch { return; } }
         dispatch(d);
-        return;
       }
     };
 
-    ws.onclose = () => {
-      setOffline(true);
-      // Drop any queued/in-flight sends — replaying stale commands after a
-      // reconnect could clobber fresh state.
+    socket.onclose = () => {
+      if (ws !== socket) return;
+      ws = null;
+      clearTimeout(syncTimer);
+      clearTimeout(inFlightTimer);
+      // A spin or add might already have run. Never resend after reconnect.
+      const dropped = [inFlight, ...sendQueue].filter(Boolean).map((item) => item.token);
+      inFlight = null;
       sendQueue.length = 0;
-      if (inFlightTimer) { clearTimeout(inFlightTimer); inFlightTimer = null; }
-      inFlightId = null;
-      log('closed; reconnecting');
+      setOffline(true);
+      signal('fortuna:connection', { online: false, dropped });
       scheduleReconnect();
     };
-    ws.onerror = () => { log('WebSocket error — is SB\'s WebSocket Server enabled on', WS_URL, 'with authentication OFF?'); };
+    socket.onerror = () => log('WebSocket error');
   }
 
   function scheduleReconnect() {
@@ -142,30 +156,46 @@
   // chat and the sidecar can overlap it. Put Fortuna Command and Fortuna Push
   // together on one blocking queue in Streamer.bot (see README).
   const sendQueue = [];
-  let inFlightId = null;
+  let inFlight = null;
   let inFlightTimer = null;
   const ACK_TIMEOUT_MS = 800;
 
-  function pumpQueue() {
-    if (inFlightId !== null || !sendQueue.length) return;
-    if (!ws || ws.readyState !== WebSocket.OPEN) return; // resumes on reconnect
-    const req = sendQueue.shift();
-    req.id = String(++msgId);
-    inFlightId = req.id;
-    try { ws.send(JSON.stringify(req)); }
-    catch { inFlightId = null; return; }
-    inFlightTimer = setTimeout(advanceQueue, ACK_TIMEOUT_MS);
+  function receipt(item, reply) {
+    signal('fortuna:receipt', {
+      token: item.token, name: item.packet.action.name, command: item.packet.args.command,
+      status: reply.status, error: reply.error, queueName: reply.args?.queueName,
+    });
   }
-  function advanceQueue() {
-    if (inFlightTimer) { clearTimeout(inFlightTimer); inFlightTimer = null; }
-    inFlightId = null;
+
+  function pumpQueue() {
+    if (inFlight || !sendQueue.length || ws?.readyState !== WebSocket.OPEN) return;
+    const item = sendQueue.shift();
+    // Do not dispatch an edit after the dock has already timed it out.
+    if (Date.now() - item.queuedAt >= 3000) {
+      receipt(item, { status: 'error', error: 'Request expired before it was sent.' });
+      pumpQueue();
+      return;
+    }
+    inFlight = item;
+    item.packet.id = String(++msgId);
+    inFlightTimer = setTimeout(() => finish({ status: 'timeout' }), ACK_TIMEOUT_MS);
+    try { ws.send(JSON.stringify(item.packet)); }
+    catch { finish({ status: 'error', error: 'Could not send the request.' }); }
+  }
+
+  function finish(reply) {
+    clearTimeout(inFlightTimer);
+    const item = inFlight;
+    inFlight = null;
+    receipt(item, reply);
     pumpQueue();
   }
 
-  // Exposed for the control page: fire a named action with arguments (queued).
-  window.__FORTUNA_DO_ACTION = (name, args) => {
-    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
-    sendQueue.push({ request: 'DoAction', action: { name: String(name) }, args: args || {} });
+  // The optional token stays in this page. A receipt confirms queueing only.
+  window.__FORTUNA_DO_ACTION = (name, args, token) => {
+    if (ws?.readyState !== WebSocket.OPEN) return false;
+    const packet = { request: 'DoAction', action: { name: String(name) }, args: args || {} };
+    sendQueue.push({ packet, token, queuedAt: Date.now() });
     pumpQueue();
     return true;
   };
@@ -173,10 +203,10 @@
   // C# action, so a Set Argument for `command` inside it can't turn this into a spin;
   // `command`/`value` keep older actions working, at the cost of sending the value
   // twice: drop them once those actions are unsupported.
-  window.__FORTUNA_SEND_COMMAND = (command, value) => {
+  window.__FORTUNA_SEND_COMMAND = (command, value, token) => {
     const c = String(command);
     const v = value == null ? '' : String(value);
-    return window.__FORTUNA_DO_ACTION('Fortuna Command', { command: c, value: v, fortunaCommand: c, fortunaValue: v });
+    return window.__FORTUNA_DO_ACTION('Fortuna Command', { command: c, value: v, fortunaCommand: c, fortunaValue: v }, token);
   };
 
   function init() { setOffline(true); connect(); }
