@@ -141,6 +141,13 @@ launches harmless.
 
 ## Using it
 
+> **Viewer drawings on the current version.** A status refresh can reset the
+> entry cap and remove the timeout before you click **Open entries**. Check
+> the remaining capacity and confirm the drawing status and countdown after
+> opening. Close the drawing if the limits are wrong. See the
+> [remediation plan](docs/REMEDIATION-PLAN.md) for the reproduced cases and
+> Streamer.bot setup checks.
+
 1. Add entries on the control page (or `setEntries` your own list) and tag them.
 2. **SPIN.** The result card pops with the tag's effect. “Remove it from the
    wheel” appears under the last draw; or tick *remove the drawn entry
