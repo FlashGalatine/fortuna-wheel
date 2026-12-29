@@ -13,6 +13,14 @@ traceability.
 
 ## [Unreleased]
 
+## [1.0.34] — 2026-12-28
+
+### Installation and recovery
+
+- Update the sidecar and mock to `ws` 8.23.4 for [GHSA-37g9-w4hg-h9qr](https://github.com/advisories/GHSA-37g9-w4hg-h9qr). Stop the sidecar, install the updated files, run `npm ci --omit=dev` in each installation and restart the intended wheel. Matching 1.0.31 actions can stay.
+- Add [Operating Fortuna](docs/OPERATIONS.md) with backups, separate folders, instance checks, port overrides, a practice setup, diagnosis and rollback. Record both installation checks and the limits of synthetic evidence in the [remediation plan](docs/REMEDIATION-PLAN.md#sprint-7--verify-installation-and-handoff).
+- Document duplicate viewer entries, clear scopes and status errors. Correct the protocol example, clock assumptions, effect cleanup, release numbering and save guarantees.
+
 ## [1.0.31] — 2026-12-28
 
 ### Streamer.bot actions and separate wheels

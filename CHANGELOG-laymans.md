@@ -1,3 +1,13 @@
+# What's New in 1.0.34
+
+*2026-12-28*
+
+- **Update the wheel's connection library in each folder.** Stop the sidecar, update the files and run `npm ci --omit=dev`. Restart the sidecar for the channel you plan to use. If your Streamer.bot actions already match 1.0.31, you can keep them.
+- Follow the [operator guide](docs/OPERATIONS.md) to practice a draw, switch channels without mixing wheels or restore a backup.
+- Check how viewer names, manual entries and drawing limits interact. Learn what to do if the dock loses contact or the result appears before the wheel stops.
+
+---
+
 # What's New in 1.0.31
 
 *2026-12-28*
