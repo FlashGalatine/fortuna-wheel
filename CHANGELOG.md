@@ -10,6 +10,15 @@ traceability.
 
 ## [Unreleased]
 
+## [1.0.28] — 2026-12-28
+
+### Wheel and label handling
+
+- Keep the original segments under the pointer through a reveal. On edit or expiry, clear the card and return the current list to zero over one second. Ignore stale replays and keep the same animation through resize.
+- Expire the viewer banner at the timed deadline or when the untimed signal lapses. Clear an unconfirmed spin one minute after landing. The theme example waits for a confirmed result.
+- Preserve whole characters in the dock and sidecar at the 80-character limit. Fit short labels between hub and rim, read styles once per draw and keep tag stripes inside narrow slices.
+- Exercise independent timers, a new spin during the return, emoji, wide text and up to 200 slices in Chromium.
+
 ## [1.0.26] — 2026-12-28
 
 ### Control page and transport

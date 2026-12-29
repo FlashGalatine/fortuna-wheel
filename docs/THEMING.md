@@ -112,13 +112,13 @@ body
 
 ## A theme that draws its own slices
 
-Paint `spin.segments` during a spin, not `entries`. The list can change while the
-wheel turns, and `removeOnDraw` changes it at the reveal, but the rotation only lands
-on the winner on the list it was worked out for. Load `spin-math.js` and call
-`FortunaSpinMath.paintedEntries(payload, Date.now())` for the slices to paint, and
-`FortunaSpinMath.revealOnShow(payload, Date.now())` to decide whether to show the
-result (docs/PROTOCOL.md). A theme that only shows `selectedEntry`, like the 8-ball
-below, needs neither.
+Use `spin.segments` through the reveal so the pointer stays on the winner
+even when `removeOnDraw` changes the list. Load `spin-math.js` and use
+`FortunaSpinMath.paintedEntries(payload, Date.now())` to choose the list.
+Clear the card when `FortunaSpinMath.revealOnShow(payload, Date.now())`
+becomes false and return the current wheel to zero rotation. Schedule a
+refresh at `FortunaSpinMath.expiresAt(spin)` even when updates stop.
+[Protocol details](PROTOCOL.md#fortunaupdate--the-persisted-wheel-state) cover expiry and older payloads.
 
 ## Tutorial: a Magic 8-ball theme from scratch
 
@@ -143,13 +143,18 @@ page decides everything visual. A complete, working 8-ball:
   .ball.revealed .window { opacity: 1; }
 </style>
 <div class="ball" id="ball"><div class="window" id="answer"></div></div>
+<script src="spin-math.js"></script>
 <script src="/fortuna-shared/panel-core.js"></script>
 <script>
   const ball = document.getElementById('ball');
   const answer = document.getElementById('answer');
   let timer = null;
+  let latest = null;
   window.addEventListener('fortuna:update', (e) => {
-    const spin = e.detail.spin;
+    // Ignore an old replay before it can reset the current answer or timer.
+    if (window.__FORTUNA_IS_OLDER(latest, e.detail)) return;
+    latest = e.detail;
+    const spin = latest.spin;
     clearTimeout(timer);
     ball.classList.remove('shaking', 'revealed');
     if (!spin) return;                               // only before the first draw
@@ -157,9 +162,11 @@ page decides everything visual. A complete, working 8-ball:
     if (spin.state === 'spinning' && msLeft > 0) {
       ball.classList.add('shaking');                 // shake for the spin duration
       timer = setTimeout(() => ball.classList.remove('shaking'), msLeft);
-    } else {
-      answer.textContent = spin.selectedEntry.label; // the sidecar's pick
+    } else if (FortunaSpinMath.revealOnShow(e.detail, Date.now())) {
+      answer.textContent = spin.selectedEntry.label;
       ball.classList.add('revealed');
+      const until = FortunaSpinMath.expiresAt(spin);
+      timer = setTimeout(() => ball.classList.remove('revealed'), until - Date.now());
     }
   });
 </script>

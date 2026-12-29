@@ -222,6 +222,15 @@ export async function testControls(browser, http, check) {
         await p.isChecked('#remove-on-draw') && await p.inputValue('#chat-tag') === 'bad');
       await p.close();
     }
+    const unicode = await dock();
+    const boundary = 'A'.repeat(79) + '👩‍🚀';
+    await unicode.fill('#new-label', boundary + 'x');
+    const typed = await unicode.inputValue('#new-label');
+    await unicode.click('#btn-add');
+    const added = (await commands(unicode, 'addEntry')).at(-1);
+    check('dock: Add accepts 80 whole characters including a joined emoji',
+      typed === boundary && added && JSON.parse(added.value).label === boundary);
+    await unicode.close();
     for (const mode of ['offline', 'reject', 'action', 'silent', 'default']) {
       const p = await dock();
       await p.fill('#new-label', 'Keep me');

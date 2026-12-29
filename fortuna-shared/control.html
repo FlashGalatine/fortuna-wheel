@@ -100,7 +100,7 @@
   <legend>Wheel entries</legend>
   <div class="row">
     <div><label for="new-label">Add a name / objective / stipulation</label>
-      <input type="text" id="new-label" maxlength="80" placeholder="Winner picks the next game"></div>
+      <input type="text" id="new-label" placeholder="Winner picks the next game"></div>
     <div style="flex:0 0 110px"><label for="new-tag">Tag</label>
       <select id="new-tag" style="width:100%">
         <option value="neutral">neutral</option>
@@ -339,13 +339,36 @@
   $('btn-remove-drawn').onclick = () => send('removeDrawn');
 
   function addEntry() {
+    limitLabel();
     const label = $('new-label').value.trim();
     if (!label || $('btn-add').disabled) return;
     send('addEntry', { label, tag: $('new-tag').value }, ['new-label', 'new-tag']);
     $('new-label').focus();
   }
   $('btn-add').onclick = addEntry;
-  $('new-label').addEventListener('keydown', (e) => { if (e.key === 'Enter') addEntry(); });
+  // Native maxlength counts UTF-16 units and can cut through a joined emoji.
+  // Keep composition intact and apply the same whole-character cap as the sidecar.
+  const characters = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
+  function limitLabel() {
+    const field = $('new-label');
+    const text = field.value;
+    if (text.length <= 80) return;
+    const parts = characters ? characters.segment(text) : text;
+    let length = 0, count = 0;
+    for (const part of parts) {
+      const size = (part.segment ?? part).length;
+      if (++count > 80 || length + size > 1024) break;
+      length += size;
+    }
+    if (length < text.length) {
+      const cursor = field.selectionStart;
+      field.value = text.slice(0, length);
+      field.setSelectionRange(cursor, cursor);
+    }
+  }
+  $('new-label').addEventListener('input', (e) => { if (!e.isComposing) limitLabel(); });
+  $('new-label').addEventListener('compositionend', limitLabel);
+  $('new-label').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) addEntry(); });
   $('btn-clear-chat').onclick = () => send('clearEntries', 'chat');
   $('btn-clear-all').onclick = () => { if (confirm('Clear every entry on the wheel?')) send('clearEntries', 'all'); };
 

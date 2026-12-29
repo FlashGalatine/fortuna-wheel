@@ -100,7 +100,9 @@ async function testSpinMath() {
   for (const [name, blockHere, revision, now, wantFrozen, wantCard] of [
     ['no spin yet', null, 7, soon, false, false],
     ['a spin in the air', block({ state: 'spinning', revealRevision: undefined }), 7, soon, true, false],
-    ['a spin in the air past its duration', block({ state: 'spinning', revealRevision: undefined }), 7, lastShown + 1, true, false],
+    ['a spin waiting for its reveal', block({ state: 'spinning' }), 7, t0 + 60999, true, false],
+    ['an interrupted spin a minute after its end', block({ state: 'spinning' }), 7, t0 + 61000, false, false],
+    ['a spin without a valid clock', block({ state: 'spinning', startedAt: 'invalid' }), 7, soon, false, false],
     ['a reveal nothing has changed since', block(), 7, soon, true, true],
     ['a reveal something has changed since', block(), 8, soon, false, false],
     ['a reveal at its last moment', block(), 7, lastShown, true, true],
@@ -1016,6 +1018,10 @@ async function sidecarChecks(cfgDir) {
   const rLong = await hostile(viewerSays(`setEntries [{"label":"${LONG}","user":"${LONG}","userId":"${LONG}"}]`));
   const capped = rLong.updates.at(-1)?.entries[0];
   check('sidecar: setEntries caps label, user and userId', capped?.label.length === 80 && capped.user?.length === 60 && capped.userId?.length === 60, JSON.stringify(capped ?? null));
+  const boundaries = ['🌙', '👩‍🚀', 'e\u0301'].map((g) => 'A'.repeat(79) + g);
+  const rWide = await hostile(() => cmd('setEntries', JSON.stringify(boundaries.map((label) => ({ label: label + 'x' })))));
+  const wideLabels = rWide.updates.at(-1)?.entries.map((e) => e.label);
+  check('sidecar: the 80th character stays whole', JSON.stringify(wideLabels) === JSON.stringify(boundaries), JSON.stringify(wideLabels));
   const rMany = await hostile(() => cmd('setEntries', JSON.stringify(Array.from({ length: 205 }, (_, i) => ({ label: `Row ${i}` })))));
   const many = rMany.updates.at(-1)?.entries ?? [];
   check('sidecar: setEntries keeps the first 200 rows, each with its own id',

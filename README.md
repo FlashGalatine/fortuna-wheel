@@ -167,17 +167,28 @@ drawing and save the current list.
 > for the installation checks.
 
 1. Add entries on the control page (or `setEntries` your own list) and tag them.
+   Labels keep up to 80 whole characters. The wheel shortens long labels
+   to fit the slices. The card shows the full saved label.
 2. **SPIN.** The result card pops with the tag's effect. “Remove it from the
    wheel” appears under the last draw; or tick *remove the drawn entry
    afterwards* / the always-on setting for elimination-style wheels. The wheel
-   stays on the winner until the next change to it, which clears the card and shows
-   the current list. A viewer's `!entry` or a drawing closing itself doesn't count.
-   Changes made during a spin go on the next wheel.
+   keeps the original slices under the pointer through the reveal, even when
+   the winner leaves the list. At the next operator change or after five
+   minutes, the card clears and the current list eases back to rest in a
+   second. Viewer entries, automatic closure and settings edits leave the
+   result in place. Changes during a spin go on the next wheel.
 3. **Viewer drawings** — Set the viewer cap and time window, click *Open
    entries*, and have viewers use `!entry`. Existing viewer entries count
    toward the cap. All entries count toward the 200-slice wheel. A drawing
    closes when either limit is reached or time runs out. The Spin button
    pulses when a drawing is ready. You decide when to spin.
+   The overlay hides the invitation at the deadline. An untimed drawing
+   needs a fresh signal from the sidecar at least every 30 seconds.
+
+If the sidecar stops mid-spin, restarting it won't finish or retry that draw.
+The overlay waits up to a minute after landing for an official result, then
+returns to the current list without announcing a winner. Check the dock and
+any pending redemption before deciding whether to spin again.
 
 The dock highlights unsaved fields. Changes survive focus changes and
 status checks. Press Escape in a field to restore the last confirmed value.
@@ -215,8 +226,9 @@ on loopback and exits with an error if a required port is already in use.
   The mock also exercises queue receipts, overlapping calls, errors and replay
   with two subscribers. Verify real deliveries separately in Streamer.bot.
 - `npm run verify:render` — real-pixel checks in a system Edge/Chrome,
-  including wheel paint, effects, landing, two docks, editing across polls,
-  rejected requests, reconnects and timed expiry with the real sidecar.
+  including wheel paint, landing, effects, the return to rest, wide and
+  emoji labels, stale replays, two docks, editing across polls, rejected
+  requests, reconnects and timed expiry with the real sidecar.
   Writes gitignored PNGs.
 - `npm run shots` — regenerates the docs screenshots.
 

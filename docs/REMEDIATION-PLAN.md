@@ -112,6 +112,8 @@ A disposable copy of the suite still passed all 398 checks after omitting the re
 
 ### Sprint 4 · Show the right wheel between spins
 
+**28 December 2026 · OBS review passed.** FOR-03, FOR-05 and FOR-11 passed **448/448 standard and 111/111 render checks** on Windows with no skips. With D removed and F added, the wheel kept D through the reveal, then returned to zero on ABCEF. The browser tests cover independent expiry timers, a new spin during the return, whole characters, and up to 200 slices. An offline OBS projector showed the correct winners and effects on 5, 8 and 18 slices. The owner approved all three samples, including the effects, easing and label fit. The temporary scene and input were removed. Production sources remain unchanged.
+
 - **FOR-03.** Keep the frozen winner through the reveal. When the card clears, ease back to zero rotation in about a second and paint the current list. Verify the D-to-E case, including resize and replay.
 - **FOR-05.** Hide the banner at `closesAt` even without another update. Reject stale replays. For an untimed drawing, test loss of the liveness signal separately from a valid quiet drawing. Retire an unrevealed spin a minute after its expected end. Never invent a winner or retry an interrupted spin.
 - **FOR-11.** Preserve whole characters at both label limits, fit text between hub and rim and read styles once per draw.

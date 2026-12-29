@@ -7,7 +7,9 @@
 // First time: npm ci
 
 import { assertRunning, mockMessage, spawnTracked, startMock, stopChild } from './tools/test-processes.mjs';
+import { openDrawing } from './tools/render-fixtures.mjs';
 import { testControls } from './tools/control-checks.mjs';
+import { testWheel, testTheme } from './tools/wheel-checks.mjs';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { resolve, dirname } from 'node:path';
@@ -59,6 +61,8 @@ try {
   }
   if (!browser) throw new Error('no system Edge/Chrome and no bundled Chromium — run: npx playwright-core install chromium');
   await testControls(browser, HTTP, check);
+  await testWheel(browser, HTTP, check);
+  await testTheme(browser, HTTP, check);
 
   // ── Scene 1: idle wheel with 8 fixture entries ──
   {
@@ -76,7 +80,7 @@ try {
     // Entries open → banner with the live count.
     await fetch(`${HTTP}/mock/push`, {
       method: 'POST',
-      body: JSON.stringify({ ...sample, entryMode: { ...sample.entryMode, open: true } }),
+      body: JSON.stringify(openDrawing(sample)),
     });
     await page.waitForSelector('#entries-banner:not([hidden])', { timeout: 5000 });
     const count = await page.locator('#entries-count').textContent();
