@@ -1,3 +1,14 @@
+# What's New in 1.0.31
+
+*2026-12-28*
+
+- Moderators can use mixed case with `!wheel`. Clearing entries now requires a choice of `all`, `chat` or `streamer`.
+- When the wheel is busy or empty, the dock tells you whose spin it refused so you can handle the refund. Approving or canceling a redemption will not spin the wheel again.
+- Running two channels on one PC? Give each wheel its own folder and set the channel's Streamer.bot instance name in `instance-name.txt`. The sidecar will stop if the wrong bot answers.
+- Update Command and the optional launcher in Streamer.bot together. The launcher now points out missing files before it starts.
+
+---
+
 # What's New in 1.0.28
 
 *2026-12-28*

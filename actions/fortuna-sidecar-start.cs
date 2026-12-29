@@ -13,7 +13,7 @@
 //      because Streamer.bot 1.0.4 does not reference System.dll by default. Fix: in
 //      the C# editor open the References tab (next to the Compiling Log) and add
 //      System.dll (browse to C:\Windows\Microsoft.NET\Framework64\v4.0.30319\System.dll
-//      if it wants a full path). Then Compile -> green.
+//      if it wants a full path). Choose Save and Compile and check the result.
 //   4. Optional: in the action's Triggers box search "start" and add your SB
 //      version's application-started trigger — SB then launches the sidecar on
 //      every start. No trigger? Run the action manually once per session.
@@ -28,16 +28,56 @@
 
 using System;
 using System.Diagnostics;
+using System.IO;
 
 public class CPHInline
 {
     // EDIT ME — absolute path to the Fortuna repo folder (holds fortuna-sidecar.mjs).
-    const string BUNDLE = @"D:\StreamerGraphics\StreamerBotComponents\Fortuna";
+    const string BUNDLE = @"EDIT_ME";
+
+    internal static string CheckBundle(string folder)
+    {
+        if (!Path.IsPathRooted(folder) || !Directory.Exists(folder))
+            return "Set BUNDLE to the full path of an existing Fortuna folder: " + folder;
+        if (!File.Exists(Path.Combine(folder, "fortuna-sidecar.mjs")))
+            return "Missing fortuna-sidecar.mjs in " + folder;
+        string ws = Path.Combine(folder, "node_modules", "ws");
+        const string prefix = @"Missing or incomplete node_modules\ws. Run npm ci --omit=dev in ";
+        if (!File.Exists(Path.Combine(ws, "package.json")) || !File.Exists(Path.Combine(ws, "index.js"))
+            || !File.Exists(Path.Combine(ws, "wrapper.mjs")))
+            return prefix + folder;
+
+        // Load the same ES module as the sidecar, including its transitive files.
+        // A successful Process.Start alone can hide an immediate import failure.
+        var probe = new ProcessStartInfo();
+        probe.FileName = "node";
+        probe.Arguments = "--input-type=module --eval \"import WebSocket from 'ws'; if (typeof WebSocket !== 'function') process.exitCode = 1;\"";
+        probe.WorkingDirectory = folder;
+        probe.UseShellExecute = true; // retain the same socket isolation as the launcher
+        probe.WindowStyle = ProcessWindowStyle.Hidden;
+        using (Process child = Process.Start(probe))
+        {
+            if (child == null) return "Cannot start Node to check ws. Check node on PATH.";
+            if (!child.WaitForExit(5000))
+            {
+                try { child.Kill(); } catch (InvalidOperationException) { } // exited just before Kill
+                return "Node timed out checking ws. Check node on PATH and run npm ci --omit=dev in " + folder;
+            }
+            if (child.ExitCode != 0) return prefix + folder;
+        }
+        return null;
+    }
 
     public bool Execute()
     {
         try
         {
+            string problem = CheckBundle(BUNDLE);
+            if (problem != null)
+            {
+                CPH.LogWarn("[Fortuna Sidecar Start] " + problem);
+                return false;
+            }
             var psi = new ProcessStartInfo();
             psi.FileName = "node";
             psi.Arguments = "fortuna-sidecar.mjs";

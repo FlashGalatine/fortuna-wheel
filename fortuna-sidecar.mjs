@@ -7,14 +7,14 @@
 //             pre-serialized `fortunaPayload` (docs/PROTOCOL.md); the C# action
 //             persists it to the `fortuna.payload` global and broadcasts it.
 //             After a state change or a failed command → a fortuna:status
-//             snapshot for the control page. An unknown command and an ignored
-//             "entry" send none. Status is ephemeral and must not clobber the
+//             snapshot for the control page. An ignored "entry" sends none.
+//             Status is ephemeral and must not clobber the
 //             persisted update payload, so it rides the "Fortuna Command" relay
 //             as the reserved command "__status" (value = status JSON); the
 //             control page unwraps it and the sidecar ignores its own echo. No
 //             third SB action needed.
 //   inbound   subscribes to General.Custom and consumes
-//             { type:'fortuna:command', command, value, user?, userId? }
+//             { type:'fortuna:command', command, value, origin?, user?, userId? }
 //             broadcasts emitted by the control page, chat triggers and reward
 //             redemptions via the "Fortuna Command" action.
 //
@@ -87,6 +87,7 @@ let entriesReady = false; // viewer drawing closed with entries on the wheel —
 let lastError = ''; // the latest failure, kept until an operator command comes in (dispatch)
 let lastErrorAt = null;
 let lastErrorThrew = false; // a thrown error may be the only record of it, so a refusal can't replace it
+let rewardNotice = ''; // a refused redeem still needs attention when an exception is pinned
 
 let saveDirty = false; // the config changed since the last save started
 let saveLoop = null; // the running save loop, if any; there is only ever one
@@ -96,6 +97,8 @@ let savesHeld = false; // config.json couldn't be read or copied, so nothing may
 let tempText = null; // what config.json.tmp holds after a refused rename, so a retry can reuse it
 
 let sbWs = null;
+let expectedInstance = null;
+let sbReady = false;
 let sbReconnectTimer = null;
 let sbMsgId = 0;
 
@@ -389,7 +392,7 @@ async function writeConfigFile(text) {
   }
 }
 
-// Chat can send any JSON through "!wheel <command> <JSON>", and String() and Number()
+// Chat options and operator requests can include JSON. String() and Number()
 // throw on an object like {"toString":1} or an array holding one. So only a primitive
 // converts, and anything else reads as absent.
 function textOf(v) {
@@ -502,7 +505,7 @@ function pushStatus(keep = false) {
     settings: { ...config.settings },
     // The standing notes first and the latest failure last, so a time printed after the text sits next
     // to that failure. A failed command or a spin changes lastError and ends neither standing note.
-    lastError: [loadNote, saveNote, replayError, lastError].filter(Boolean).join(' · '),
+    lastError: [loadNote, saveNote, replayError, rewardNotice, lastError].filter(Boolean).join(' · '),
     lastErrorAt,
   };
   // The reserved pair wins in the C# action, so a Set Argument for `command` inside
@@ -661,9 +664,14 @@ function closeEntryWindow(reason) {
 
 // ── Spin engine ───────────────────────────────────────────────────────────────
 
-function spin(opts) {
-  if (activeSpin) { fail('spin: already spinning'); return; }
-  if (config.entries.length < 1) { fail('spin: the wheel is empty'); return; }
+function spin(opts, redeemer) {
+  if (activeSpin || !config.entries.length) {
+    const reason = activeSpin ? 'already spinning' : 'the wheel is empty';
+    const message = redeemer ? `redeem from ${redeemer} refused: ${reason}` : `spin: ${reason}`;
+    if (redeemer && lastErrorThrew) rewardNotice = message;
+    fail(message);
+    return;
+  }
   if (config.entryMode.open) stopDrawing('spin'); // this wheel is set; one opened mid-spin feeds the next
 
   const n = config.entries.length;
@@ -720,30 +728,45 @@ function removeEntryById(id) {
 
 // ── Command dispatch (inbound half of the bus) ────────────────────────────────
 
-// Every other command an operator can send clears the error note, so a new one counts by default.
-const NOT_OPERATOR_COMMANDS = ['entry', 'status'];
+// Use the sidecar spelling for both dispatch and dock results. A previous
+// action paste may pass the moderator's original capitalization.
+const CHAT_COMMANDS = new Set(['entry', 'openEntries', 'closeEntries', 'spin', 'addEntry', 'removeEntry', 'removeDrawn', 'status', 'clearEntries']);
+const COMMANDS = new Map([...CHAT_COMMANDS, 'setEntries', 'setTag', 'setSettings', '__status']
+  .map((name) => [name.toLowerCase(), name]));
 
 // A token inside the existing value survives both current and older action
 // pastes. The result is ephemeral. Neither Push replay nor a queue receipt
 // can confirm that the dock's edit was applied.
 const IDENTIFIED = new Set(['addEntry', 'setTag', 'openEntries', 'closeEntries', 'spin', 'removeDrawn', 'setSettings', 'status']);
-function commandResult(command, value, user) {
-  if (user || !IDENTIFIED.has(command)) return null;
+function commandResult(command, value, origin) {
+  if (origin !== 'operator' || !IDENTIFIED.has(command)) return null;
   const id = parseJson(value)?.requestId;
   return typeof id === 'string' && /^[a-zA-Z0-9_-]{1,96}$/.test(id)
     ? { requestId: id, command, ok: true } : null;
 }
 
-function dispatch(command, value, user, userId) {
+function dispatch(name, value, user, userId, origin) {
+  const command = COMMANDS.get(name.trim().toLowerCase());
   if (command === '__status') return; // our own status relay echoing back
-  log(`command: ${command.slice(0, 120)}${value ? ' ' + value.slice(0, 120) : ''}${user ? ` (from ${user.slice(0, 60)})` : ''}`);
-  // Keep failures visible in the dock. Chat can't clear the note, only the next
-  // operator command with no user behind it. No user just means it didn't come from chat: a
-  // control page click, but also a timed action, which nobody may be watching. If the command
-  // fails, it sets a new note. Chat, redeems and the page's own status probes don't count
-  // (docs/PROTOCOL.md).
-  const noteBefore = [lastError, lastErrorAt, lastErrorThrew];
-  if (!user && !NOT_OPERATOR_COMMANDS.includes(command)) { lastError = ''; lastErrorAt = null; lastErrorThrew = false; }
+  if (!command) return fail(`unknown command "${name.slice(0, 120)}"`);
+  if (command === 'status') log('command: status');
+  else log(`command: ${command}${value ? ' ' + value.slice(0, 120) : ''}${user ? ` (from ${user.slice(0, 60)})` : ''}`.slice(0, 200));
+
+  if (origin === 'chat') {
+    if (!CHAT_COMMANDS.has(command)) return fail(`${command}: unavailable in chat`);
+    if (command === 'clearEntries' && !value.trim()) return fail('clearEntries: specify all|chat|streamer in chat');
+  } else if (origin === 'reward') {
+    if (command !== 'spin') return fail('reward: expected spin');
+  } else if (origin !== 'operator') {
+    return fail('unknown command origin');
+  }
+
+  result = commandResult(command, value, origin);
+  // Keep the last failure through viewer traffic, redeems and polling.
+  if (origin === 'operator' && command !== 'entry' && command !== 'status') {
+    lastError = ''; lastErrorAt = null; lastErrorThrew = false;
+    rewardNotice = '';
+  }
   switch (command) {
     case 'addEntry': {
       // JSON {label, tag} from the control page, or plain chat text
@@ -799,7 +822,11 @@ function dispatch(command, value, user, userId) {
     case 'openEntries': openEntryWindow(parseJson(value)); return;
     case 'closeEntries': closeEntryWindow('manual'); return;
     case 'entry': chatEntry(user, userId); return;
-    case 'spin': spin(parseJson(value)); return;
+    case 'spin': {
+      const redeemer = origin === 'reward' ? (user.trim() || userId.trim() || 'unknown viewer').slice(0, 60) : null;
+      spin(parseJson(value), redeemer);
+      return;
+    }
     case 'removeDrawn': {
       if (!config.lastSpin) { fail('removeDrawn: nothing has been drawn'); return; }
       if (!removeEntryById(config.lastSpin.selectedEntry.id)) { fail('removeDrawn: drawn entry is already gone'); return; }
@@ -826,20 +853,40 @@ function dispatch(command, value, user, userId) {
       if (replayError && Date.now() >= retryAfter) pushUpdate();
       pushStatus();
       return;
-    default:
-      [lastError, lastErrorAt, lastErrorThrew] = noteBefore; // an unknown command doesn't count
-      log(`unknown command "${command.slice(0, 120)}" — ignored`);
   }
 }
 
 // ── Streamer.bot WS client ────────────────────────────────────────────────────
+
+// A saved wheel belongs to one installation even when several installations
+// take turns on the same port. Copied profiles can have identical instance IDs.
+async function readInstanceName() {
+  let value;
+  try {
+    value = (await readFile(resolve(dirname(CONFIG_PATH), 'instance-name.txt'), 'utf8')).trim();
+  } catch (err) {
+    if (err.code === 'ENOENT') return null; // Single-installation default.
+    throw err;
+  }
+  if (!value || /[\r\n\0]/.test(value)) throw new Error('Expected one non-empty Streamer.bot instance name.');
+  return value;
+}
 
 function connectSb() {
   if (stopping || sbWs) return;
   try {
     const ws = new WebSocket(SB_WS_URL, { handshakeTimeout: 5000 });
     sbWs = ws;
-    let ping;
+    let ping, helloTimer;
+    const subscribe = () => {
+      clearTimeout(helloTimer);
+      sbReady = true;
+      // Subscribe uses a lowercase key even though delivered events say General.
+      ws.send(JSON.stringify({ request: 'Subscribe', id: String(++sbMsgId), events: { general: ['Custom'] } }));
+      log('Connected to Streamer.bot');
+      pushUpdate(true);
+      pushStatus(true);
+    };
     let alive = true;
     ws.on('pong', () => { alive = true; });
     ws.on('open', () => {
@@ -849,15 +896,17 @@ function connectSb() {
         alive = false;
         ws.ping();
       }, 20000);
-      // Subscribe uses a lowercase key even though delivered events say General.
-      ws.send(JSON.stringify({ request: 'Subscribe', id: String(++sbMsgId), events: { general: ['Custom'] } }));
-      log('Connected to Streamer.bot');
-      pushUpdate(true);
-      pushStatus(true);
+      if (!expectedInstance) { subscribe(); return; }
+      helloTimer = setTimeout(() => {
+        log('No Streamer.bot Hello received for the selected instance. Retrying.');
+        ws.terminate();
+      }, 5000);
     });
     ws.on('close', () => {
+      clearTimeout(helloTimer);
       clearInterval(ping);
       if (ws !== sbWs) return;
+      sbReady = false;
       discardPending();
       sbWs = null;
       scheduleSbReconnect();
@@ -867,6 +916,18 @@ function connectSb() {
       if (ws !== sbWs) return;
       let m;
       try { m = JSON.parse(raw.toString()); } catch { return; }
+      if (!sbReady) {
+        if (stopping || ws.readyState !== WebSocket.OPEN || m?.request !== 'Hello') return;
+        if (m.info?.name !== expectedInstance) {
+          log('Streamer.bot does not match instance-name.txt. Stopping without sending this wheel.');
+          process.exitCode = 1;
+          ws.terminate();
+          void shutdown();
+          return;
+        }
+        subscribe();
+        return;
+      }
       if (m?.id && !m.event) { finishAction(m); return; }
       if (stopping) return;
       if (!(m && m.event && m.event.source === 'General' && m.event.type === 'Custom')) return;
@@ -883,8 +944,11 @@ function connectSb() {
         const command = String(d.command ?? '');
         const value = String(d.value ?? '');
         const user = d.user == null ? '' : String(d.user);
-        result = commandResult(command, value, user);
-        dispatch(command, value, user, d.userId == null ? '' : String(d.userId));
+        const userId = d.userId == null ? '' : String(d.userId);
+        // Previous actions omit origin. Treat either viewer field as chat
+        // so that older moderator calls cannot clear an unscoped list.
+        const origin = d.origin ?? (user || userId ? 'chat' : 'operator');
+        dispatch(command, value, user, userId, origin);
       } catch (err) {
         noteThrow('a command', err);
       } finally {
@@ -914,7 +978,7 @@ function discardPending() {
 }
 
 function nextAction() {
-  if (sending || !pending.length || sbWs?.readyState !== WebSocket.OPEN) return;
+  if (!sbReady || sending || !pending.length || sbWs?.readyState !== WebSocket.OPEN) return;
   const item = pending.shift();
   const id = String(++sbMsgId);
   const timer = setTimeout(() => finishAction({ id, status: 'timeout' }), 800);
@@ -951,7 +1015,7 @@ function finishAction(reply) {
 }
 
 function doAction(name, args, keep, stamp) {
-  if (sbWs?.readyState !== WebSocket.OPEN) return;
+  if (!sbReady || sbWs?.readyState !== WebSocket.OPEN) return;
   // Replace only pending snapshots of the same kind. Never move a later
   // snapshot across an outcome, spin start or reveal.
   if (!keep) {
@@ -1030,8 +1094,42 @@ function acquireGuard() {
   });
 }
 
+async function shutdown() {
+  if (stopping) return;
+  stopping = true;
+  log('shutting down');
+  clearTimeout(sbReconnectTimer);
+  clearTimeout(replayTimer);
+  clearTimeout(revealTimer);
+  clearTimeout(windowTimer);
+  clearInterval(leaseTimer);
+  // Save and network cleanup share a deadline. A missing receipt or a stalled
+  // write must never hold the process open indefinitely.
+  setTimeout(() => { log('stopping with the last change unsaved'); process.exit(process.exitCode ?? 0); }, SHUTDOWN_SAVE_WAIT_MS);
+  if (config.entryMode.open || activeSpin) {
+    const interrupted = !!activeSpin;
+    activeSpin = null;
+    stopDrawing('shutdown');
+    raiseRevision(!interrupted);
+    persist();
+    pushUpdate(true);
+    pushStatus(true);
+  }
+  const started = Date.now();
+  while ((sending || pending.length) && Date.now() - started < 1700) await sleep(20);
+  try { sbWs?.close(); } catch {}
+  await saveLoop;
+  process.exit(process.exitCode ?? 0);
+}
+
 async function main() {
   log(`Fortuna sidecar starting (config: ${CONFIG_PATH})`);
+  try {
+    expectedInstance = await readInstanceName();
+  } catch (err) {
+    log('Cannot use instance-name.txt: ' + err.message);
+    process.exit(1);
+  }
   await acquireGuard();
   await loadConfig();
   // The last stop for whatever nothing above catches, now that there's a wheel to keep up. A
@@ -1042,33 +1140,6 @@ async function main() {
   process.on('uncaughtException', backstop);
   process.on('unhandledRejection', backstop);
   connectSb();
-  const shutdown = async () => {
-    if (stopping) return;
-    stopping = true;
-    log('shutting down');
-    clearTimeout(sbReconnectTimer);
-    clearTimeout(replayTimer);
-    clearTimeout(revealTimer);
-    clearTimeout(windowTimer);
-    clearInterval(leaseTimer);
-    // Save and network cleanup share a deadline. A missing receipt or a stalled
-    // write must never hold the process open indefinitely.
-    setTimeout(() => { log('stopping with the last change unsaved'); process.exit(0); }, SHUTDOWN_SAVE_WAIT_MS);
-    if (config.entryMode.open || activeSpin) {
-      const interrupted = !!activeSpin;
-      activeSpin = null;
-      stopDrawing('shutdown');
-      raiseRevision(!interrupted);
-      persist();
-      pushUpdate(true);
-      pushStatus(true);
-    }
-    const started = Date.now();
-    while ((sending || pending.length) && Date.now() - started < 1700) await sleep(20);
-    try { sbWs?.close(); } catch {}
-    await saveLoop;
-    process.exit(0);
-  };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
   process.on('SIGHUP', shutdown); // closing the console window, which Windows allows about 10 seconds

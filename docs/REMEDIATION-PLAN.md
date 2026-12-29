@@ -122,6 +122,12 @@ A disposable copy of the suite still passed all 398 checks after omitting the re
 
 ### Sprint 5 · Update the actions together
 
+**28 December 2026 · Installed and verified on both profiles.** FOR-06, FOR-07, FOR-12 and FOR-17 passed **544/544 standard checks and 113/113 browser checks** on Windows with no skips. The mock and Command agreed on 73 cases. Both saved Command and launcher implementations passed **92 checks per installation**, including the original Push implementations. Both launched the correct sidecar and preserved the dedicated blocking queue, references and moderator restrictions.
+
+Installation A's two **Any** reward triggers are now disabled. Installation B remains unbound. The operator accepted synthetic chat and redemption evidence for both profiles. No Twitch messages, points transactions or live permission tests were performed. Each installation closed at two unique viewers, ignored a duplicate, kept the manual row on a scoped clear and showed the same single reveal in the dock and OBS. Busy and empty refusals named the affected viewer. Approval and cancellation caused no repeat.
+
+The installations share a port and an instance ID. Each now has a separate folder and an exact instance name check before sending any wheel data. See [the connection check](PROTOCOL.md#connection-check) and the Sprint 7 handoff.
+
 - **FOR-07.** Keep `!entry` open and `!wheel` moderator-only. Accept `openEntries`, `closeEntries`, `spin`, `addEntry`, `removeEntry`, `removeDrawn` and `status` regardless of case. Permit `clearEntries` only with an explicit `all`, `chat` or `streamer` scope. Keep full-list replacement and settings off the chat path. Enforce the rule in Command, preserve the distinction between chat and operator calls and report unknown commands.
 - **FOR-06.** Retain immediate refusal for an empty or busy wheel. Identify the refused redeem to the operator. Recommend at least 15 seconds of reward cooldown and keep the Twitch request queue available for refunds. Do not enqueue an extra spin or promise an automatic refund.
 - **FOR-12 and FOR-17.** Log status commands by name and limit other command logs to 200 characters. Preflight the launch folder, script and `ws` dependency. Ship a placeholder path. Preserve each local folder and `System.dll` reference. Update Command and the launcher if used with **Save and Compile**. Verify Push before deciding it needs a refresh.

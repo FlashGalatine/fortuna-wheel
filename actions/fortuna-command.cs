@@ -2,7 +2,7 @@
 // chat to the sidecar. SB WebSocket *clients* (the control page, Stream Deck
 // plugins) cannot broadcast to other clients directly, so they DoAction this and
 // the C# side re-broadcasts { type:"fortuna:command", command, value, user?,
-// userId? }, which the sidecar consumes off General.Custom.
+// userId?, origin }, which the sidecar consumes off General.Custom.
 //
 // Assign Fortuna Command and Fortuna Push to the same blocking action queue.
 // This keeps concurrent chat, panel and sidecar calls from mixing arguments.
@@ -18,10 +18,9 @@
 //     e.g. "!entry") + `commandId`; this action detects that and maps:
 //       "!entry"                → command "entry" (user/userId relayed for dedupe)
 //       "!wheel <cmd> [value…]" → first word of rawInput = command, rest = value
-//     Any other chat command "!foo" relays as lowercase "foo" with the text after it
-//     dropped, so only entry, spin and status work this way: use !wheel for the rest.
-//     A Command Cooldown trigger is ignored: a command on cooldown doesn't run.
-//     A chat command starting with "__" is refused: those are Fortuna's own.
+//     Restrict !wheel to moderators in Streamer.bot. The chat list below
+//     accepts mixed case. clearEntries needs all, chat or streamer. Direct
+//     !entry, !spin and !status drop rawInput. Ignore Command Cooldown.
 //   • Twitch Reward Redemption triggers — attach them directly too. SB sets
 //     `redemptionId` and no `command`; this action detects that and relays "spin".
 //     For a reward that should do something else, use a separate action as above.
@@ -48,12 +47,46 @@ using System.Text;
 
 public class CPHInline
 {
+    // Chat has a separate vocabulary. Keep the argument's original case
+    // except for the three explicit clear scopes.
+    static readonly string[] WheelCommands = {
+        "openEntries", "closeEntries", "spin", "addEntry", "removeEntry", "removeDrawn", "status"
+    };
+
+    static string WheelCommand(string name, ref string value)
+    {
+        foreach (string candidate in WheelCommands)
+            if (string.Equals(name, candidate, StringComparison.OrdinalIgnoreCase)) return candidate;
+
+        if (string.Equals(name, "clearEntries", StringComparison.OrdinalIgnoreCase))
+        {
+            value = value.ToLowerInvariant();
+            if (value == "all" || value == "chat" || value == "streamer") return "clearEntries";
+        }
+        return null;
+    }
+
+    // Bound the entire log line, including its prefix. Broadcasts keep the full value.
+    static string LogLine(string message)
+    {
+        string line = "[Fortuna Command] " + message;
+        var text = new StringBuilder(200);
+        for (int i = 0; i < line.Length && text.Length < 200; i++)
+        {
+            char ch = line[i];
+            if (char.IsHighSurrogate(ch) && text.Length == 199) break;
+            text.Append(char.IsControl(ch) || ch == '\u2028' || ch == '\u2029' ? ' ' : ch);
+        }
+        return text.ToString();
+    }
+
     public bool Execute()
     {
         try
         {
             string command = "";
             string value = "";
+            string origin = "operator";
 
             string c, v, cid, rid, status;
 
@@ -85,29 +118,32 @@ public class CPHInline
                 string chatCmd = (c ?? "").Trim().TrimStart('!').ToLowerInvariant();
                 if (chatCmd == "wheel")
                 {
-                    // "!wheel addEntry No jumping | bad" → command=addEntry, value=the rest
                     string raw;
                     CPH.TryGetArg("rawInput", out raw);
-                    raw = raw == null ? "" : raw.Trim();
-                    int sp = raw.IndexOf(' ');
-                    command = sp < 0 ? raw : raw.Substring(0, sp);
-                    value = sp < 0 ? "" : raw.Substring(sp + 1).Trim();
+                    raw = (raw ?? "").Trim();
+                    int end = 0;
+                    while (end < raw.Length && !char.IsWhiteSpace(raw[end])) end++;
+                    string name = raw.Substring(0, end);
+                    value = raw.Substring(end).Trim();
+                    command = WheelCommand(name, ref value);
+                    if (command == null)
+                    {
+                        CPH.LogWarn(LogLine("refused !wheel " + name +
+                            " (use a listed command and an explicit all, chat or streamer scope for clearEntries)"));
+                        return true;
+                    }
+                }
+                else if (chatCmd == "entry" || chatCmd == "spin" || chatCmd == "status")
+                {
+                    // Direct triggers never forward the viewer's options.
+                    command = chatCmd;
                 }
                 else
                 {
-                    // "!entry" (or any future "!spin"-style trigger): the chat command
-                    // IS the sidecar command. Text typed after it is dropped, so a
-                    // viewer can't pass options such as {"removeAfter":true}.
-                    command = chatCmd;
-                }
-
-                // "__" commands are Fortuna's own. A viewer's "!wheel __status {...}"
-                // would otherwise fake the sidecar on the control page.
-                if (command.StartsWith("__", StringComparison.Ordinal))
-                {
-                    CPH.LogWarn("[Fortuna Command] refused a reserved command from chat: " + command);
+                    CPH.LogWarn(LogLine("refused chat trigger " + chatCmd));
                     return true;
                 }
+                origin = "chat";
             }
             else if (CPH.TryGetArg("command", out c) && !string.IsNullOrWhiteSpace(c))
             {
@@ -115,32 +151,33 @@ public class CPHInline
                 command = c.Trim();
                 if (CPH.TryGetArg("value", out v) && v != null) value = v;
             }
-            else if (CPH.TryGetArg("redemptionId", out rid) && !string.IsNullOrWhiteSpace(rid))
+            bool reward = CPH.TryGetArg("redemptionId", out rid) && !string.IsNullOrWhiteSpace(rid);
+            if (reward && command == "") command = "spin"; // Never use the viewer's rawInput.
+            if (string.Equals(command, "spin", StringComparison.OrdinalIgnoreCase) &&
+                (reward || source == "TwitchRewardRedemptionUpdated"))
             {
-                // A Reward Redemption trigger attached directly: a redeem spins, and
-                // rawInput (whatever the viewer typed) is never relayed. Reward
-                // Redemption Updated also sets redemptionId when a redeem is approved
-                // or rejected, and that must not spin the wheel again. `__source` names
-                // the trigger; a final rewardStatus is the fallback for any other source.
+                // Also cover an explicit spin forwarded by a separate action.
+                // A new Skip Queue reward may already be fulfilled.
                 CPH.TryGetArg("rewardStatus", out status);
                 status = (status ?? "").Trim().ToLowerInvariant();
                 if (source == "TwitchRewardRedemptionUpdated"
                     || (source != "TwitchRewardRedemption" && (status == "fulfilled" || status == "canceled")))
                 {
-                    CPH.LogInfo("[Fortuna Command] redeem update ignored (" + source + " " + status + ")");
+                    CPH.LogInfo("[Fortuna Command] redeem update ignored");
                     return true;
                 }
-                command = "spin";
+                origin = "reward";
             }
 
             if (string.IsNullOrWhiteSpace(command))
             {
-                CPH.LogWarn("[Fortuna Command] no command to relay. Likely causes: a bare !wheel; a reward's Test Trigger, which may not set redemptionId (test with a real redeem); a Kick reward, which needs a separate action.");
+                CPH.LogWarn("[Fortuna Command] no command to relay. Check the action arguments and reward trigger.");
                 return false;
             }
 
             var json = new StringBuilder();
             json.Append("{\"type\":\"fortuna:command\",\"command\":").Append(JsonStr(command))
+                .Append(",\"origin\":").Append(JsonStr(origin))
                 .Append(",\"value\":").Append(JsonStr(value));
 
             // Chat triggers carry the sender — relay it so the sidecar can dedupe
@@ -152,13 +189,15 @@ public class CPHInline
                 json.Append(",\"userId\":").Append(JsonStr(userId));
 
             json.Append('}');
-            CPH.LogInfo("[Fortuna Command] " + json);
-            CPH.WebsocketBroadcastJson(json.ToString());
+            string payload = json.ToString();
+            string nameForLog = command.ToLowerInvariant();
+            CPH.LogInfo(LogLine(nameForLog == "status" || nameForLog == "__status" ? nameForLog : payload));
+            CPH.WebsocketBroadcastJson(payload);
             return true;
         }
         catch (Exception ex)
         {
-            CPH.LogWarn("[Fortuna Command] ERROR: " + ex);
+            CPH.LogWarn(LogLine("ERROR: " + ex.Message));
             CPH.WebsocketBroadcastJson("{\"type\":\"fortuna:error\",\"message\":" + JsonStr(ex.Message) + "}");
             return false;
         }

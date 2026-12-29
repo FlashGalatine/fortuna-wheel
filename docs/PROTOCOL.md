@@ -15,12 +15,23 @@ before clearing an edit. It discards the outbound queue on disconnect.
 shortcuts fall back to loopback port 8080. An explicit `window.__SB_WS_URL`
 takes precedence. Socket construction failures follow the reconnect delay.
 
+## Connection check
+
+A sidecar with `instance-name.txt` beside its active config waits for the
+Streamer.bot WebSocket `Hello` on every connection. It requires an exact
+`info.name` match before subscribing, processing commands or sending actions.
+A mismatched or missing name stops that sidecar. A missing Hello times out
+after five seconds and reconnects. An empty, multiline or unreadable name
+file stops startup. Without a file the original immediate subscription
+remains available. This check prevents accidental profile mix-ups. It does
+not authenticate the server.
+
 ## The two Streamer.bot actions
 
 | Action (exact name) | Role |
 |---|---|
 | `Fortuna Push` | Called by the sidecar with a `fortunaPayload` arg → persists it to the SB global `fortuna.payload` and broadcasts it. Called by panel-core with **no** arg on connect → re-broadcasts the persisted payload (the sync-on-connect replay SB doesn't have natively). |
-| `Fortuna Command` | Relay: DoAction args `{command, value}` → re-broadcasts `{type:"fortuna:command", command, value, user?, userId?}`. WS clients can't broadcast to each other, so every control surface rides this. Chat Command triggers attach directly: SB sets its own `command` (`!entry`) + `commandId`, which the action detects and maps — `!entry` → `entry`, `!wheel <cmd> [value…]` → first word of `rawInput` = command, rest = value. `user`/`userId` are relayed automatically. Any other chat command relays lowercased with the text after it dropped, so only `entry`, `spin` and `status` work as direct triggers. A Command Cooldown trigger relays nothing. A chat command starting with `__` is refused, because those are Fortuna's own. A Twitch Reward Redemption trigger attaches directly too: `redemptionId` with no `command` → `spin`, and the viewer's `rawInput` is never relayed. Reward Redemption Updated attached directly relays nothing: `__source` identifies it, and for any source other than the plain trigger's, a `rewardStatus` of `fulfilled` or `canceled` does too. A `command` set by a separate action (Set Argument, then Run Action) wins over that default. Kick rewards aren't detected, so they need a separate action. The sidecar and control page also send `fortunaCommand` + `fortunaValue`, reserved args the action reads first, so a Set Argument for `command` or `value` inside it can't rewrite Fortuna's own traffic. It still rewrites other calls, so never add one. |
+| `Fortuna Command` | Receives `DoAction` arguments or a trigger and broadcasts a `fortuna:command` event. The [control channel](#fortunacommand--the-control-channel) describes the chat, reward and operator paths. |
 
 ## `fortuna:update` — the persisted wheel state
 
@@ -130,31 +141,60 @@ OBS sources therefore always land on the same slice at the same moment.
 
 ```json
 { "type": "fortuna:command", "command": "spin", "value": "{\"removeAfter\":true}",
-  "user": "flash", "userId": "u1" }
+  "origin": "chat", "user": "flash", "userId": "u1" }
 ```
 
-Commands the sidecar understands (`value` is a string; JSON where noted):
+The action assigns `origin`. The sidecar normalizes command names before
+dispatch and result matching. Values retain their case except for clear scopes.
+
+- **`operator`** covers the dock, Stream Deck and explicit action arguments.
+  The dock and sidecar send `fortunaCommand` and `fortunaValue` alongside
+  `command` and `value`. The reserved pair wins. Configure fixed arguments
+  only in a separate action. Only operator calls can confirm a dock request.
+- **`chat`** comes from a Command trigger with `commandId`. Ignore Command
+  Cooldown. Restrict `!wheel` to moderators in Streamer.bot. Command accepts
+  `openEntries`, `closeEntries`, `spin`, `addEntry`, `removeEntry`,
+  `removeDrawn`, `status` and explicitly scoped `clearEntries`. It warns once
+  and drops refused inputs. Standalone `!entry`, `!spin` and `!status`
+  ignore viewer arguments. Restrict a separate spin trigger to moderators.
+- **`reward`** identifies a spin with a Twitch `redemptionId`. A direct
+  redemption ignores `rawInput`. An explicit command can select another
+  operation. Reward Redemption Updated cannot spin, including an explicit
+  spin from a wrapper. A final status of `fulfilled` or `canceled` also
+  blocks a repeat unless the source is a new Reward Redemption. Select one
+  reward and keep the request queue enabled. Kick needs a separate action.
+
+For compatibility, if `origin` is missing the sidecar treats `user` or
+`userId` as chat and otherwise assumes an operator. An older action cannot
+distinguish a redemption from a viewer's spin or identify chat without
+either viewer field. Refresh Command to get the complete policy. These
+fields describe delivery and do not authenticate a WebSocket client.
+
+Command logs record `status` and `__status` by name only. Other Command
+lines are limited to 200 characters. The event still carries the full value.
+
+The sidecar accepts these commands. `value` is a string, with JSON where indicated.
 
 | Command | value | Typical source |
 |---|---|---|
 | `addEntry` | JSON `{label, tag?}` or plain text with optional trailing `\| good\|bad\|neutral` | control page / `!wheel addEntry …` |
-| `removeEntry` | entry id or exact label (case-insensitive) | control page |
+| `removeEntry` | entry id or exact label (case-insensitive) | control page / `!wheel removeEntry …` |
 | `setTag` | JSON `{id, tag}` | control page |
-| `clearEntries` | `all` \| `chat` \| `streamer` | control page |
-| `setEntries` | JSON array of `{label, tag?, source?, user?, userId?, id?}` — batched full replace; `[]` clears, and a list with nothing usable in it is refused. An `id` is kept only if it looks like one the sidecar made (`e_…`) and no earlier row holds it; any other row gets a new one | `!wheel setEntries …` / your own scripts |
+| `clearEntries` | `all` \| `chat` \| `streamer` (case-insensitive). A blank operator value defaults to `all`. Chat must specify the scope. | control page / `!wheel clearEntries chat` |
+| `setEntries` | JSON array of `{label, tag?, source?, user?, userId?, id?}` — batched full replace; `[]` clears, and a list with nothing usable in it is refused. An `id` is kept only if it looks like one the sidecar made (`e_…`) and no earlier row holds it; any other row gets a new one | operator scripts |
 | `openEntries` | JSON `{maxEntries?, windowSec?}` | control page / `!wheel openEntries` |
 | `closeEntries` | — | control page / `!wheel closeEntries` |
 | `entry` | — (label = the chatter's name; deduped by `userId`) | chat `!entry` |
 | `spin` | optional JSON `{removeAfter?: bool}` | control page / `!wheel spin` / Reward Redemption trigger |
-| `removeDrawn` | — removes the last revealed spin's entry | control page |
+| `removeDrawn` | — removes the last revealed spin's entry | control page / `!wheel removeDrawn` |
 | `setSettings` | JSON `{removeOnDraw?, defaultChatTag?}` — batched. A change sends an update at the same `revision`; anything else sends only a status | control page |
 | `status` | — request a `fortuna:status` snapshot | any |
 | `__status` | reserved — the sidecar's own status relay (see below) | sidecar only |
 
-Only `spin` is refused during a spin. The list commands, `openEntries` and `entry`
-run as usual and change `entries`, so they show on the next wheel, not this one. A
-spin closes an open drawing when it starts, and `entry` is ignored until one is open
-again.
+A busy or empty wheel refuses a spin immediately. A refused redemption names
+the viewer and reason in the dock. It never queues a later draw or refunds
+automatically. A successful spin closes the current drawing. List changes
+remain available and affect the next wheel. `entry` requires an open drawing.
 
 ### Action queue
 
@@ -206,8 +246,9 @@ Status must never clobber the persisted update payload, so it rides the
 (no third SB action). Sent after a state change, after a command that fails, after a
 `setSettings` that changes nothing, when saves start or stop failing, after a throw
 nothing else caught, and when the sidecar connects. An unknown command
-and an ignored `entry` (closed window or duplicate) send none. Send `status` to force a
-snapshot. The control page probes every 10 seconds.
+reaching the sidecar reports a failure. An ignored `entry` (closed window
+or duplicate) sends nothing. Send `status` to force a snapshot. The
+control page probes every 10 seconds.
 
 For an operator call to `addEntry`, `setTag`, `openEntries`, `closeEntries`,
 `spin`, `removeDrawn`, `setSettings` or `status`, include a fresh `requestId`
@@ -257,16 +298,11 @@ An exception stays visible until the next operator command. File diagnostics
 go to `fortuna-sidecar.log` beside the config. The sidecar escapes control
 characters and keeps a recent tail when the log reaches 1 MiB.
 
-- **What clears it:** the next `addEntry`, `removeEntry`, `setTag`, `clearEntries`,
-  `setEntries`, `openEntries`, `closeEntries`, `spin`, `removeDrawn` or `setSettings`
-  with no `user`. That only means it didn't come from chat: a control page click, but
-  also a timed action nobody may be watching. A Stream Deck action counts if it sets no
-  `user`, which hasn't been checked. If that command fails too, its own failure becomes
-  the note. A sidecar restart also clears
-  it, because it isn't saved.
-- **What doesn't:** chat commands, `!entry` and redeems, which can land while nobody
-  is looking; the page's own `status` probes, which run every 10 seconds regardless;
-  an unknown command; and the timers behind a reveal or a timed drawing.
+An operator edit or spin clears the previous command note. If it fails,
+its own failure becomes the note. A restart also clears it. Successful
+chat commands, viewer entries, rewards, status probes and timers preserve
+the note. A refusal can replace another refusal. A thrown exception stays
+visible through chat and reward traffic.
 
 `lastErrorAt` is when it happened (an ISO time, `null` with no note). The control
 page shows it, so an old note reads as a past event and not a current fault.

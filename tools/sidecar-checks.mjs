@@ -79,6 +79,41 @@ export async function testDelivery(mock, url, guard, check) {
       && spin[1].args.fortunaValue === spin[1].args.value && spin[1].args.command === '__status');
     await wait(120);
 
+    const chat = { origin: 'chat' };
+    const legacy = { user: 'viewer' };
+    const original = [{ label: 'One' }, { label: 'Viewer', source: 'chat', user: 'Viewer' }];
+    for (const [name, value, source] of [
+      ['clearEntries', '', chat], ['CLEARENTRIES', ' ', legacy], ['clearEntries', '', { userId: '123' }],
+      ['setEntries', [], legacy], ['setSettings', { removeOnDraw: true }, chat], ['setTag', { label: 'One', tag: 'bad' }, chat],
+    ]) {
+      await step(command('setEntries', original));
+      const [changed, info] = await step(command(name, value, source));
+      check('policy: refuse ' + name + ' from ' + JSON.stringify(source),
+        !changed && info?.entryCount === 2 && !!info.lastError && !info.settings.removeOnDraw);
+    }
+    const [scoped] = await step(command('cLeArEnTrIeS', ' cHaT ', chat));
+    check('policy: explicit chat scope leaves manual entries', scoped?.entries.length === 1 && scoped.entries[0].label === 'One');
+    const [cleared] = await step(command('clearEntries', '', { origin: 'operator', user: 'host' }));
+    check('policy: operator clear with viewer context retains the blank default', cleared?.entries.length === 0);
+    const [extra, empty] = await step(command('spin', '', { origin: 'reward', user: 'viewer' }));
+    check('policy: empty reward names the viewer without starting a spin',
+      !extra && !empty?.spinning && empty?.lastError === 'redeem from viewer refused: the wheel is empty');
+    const [, problem] = await step({ ...command('removeEntry'), value: { toString: 1 } });
+    const [, rewardRefusal] = await step(command('spin', '', { origin: 'reward', userId: 'u2' }));
+    const [, polled] = await step(command('status'));
+    check('policy: keep the failed command and a refused reward visible together',
+      /a command failed/.test(problem?.lastError) && rewardRefusal?.lastError.includes(problem.lastError)
+      && rewardRefusal.lastError.includes('redeem from u2 refused: the wheel is empty') && polled?.lastError === rewardRefusal.lastError);
+    const [add, result] = await step(command('ADDENTRY', { label: 'Mixed Case', requestId: 'mixed' }));
+    check('policy: normalize operator commands before matching request IDs',
+      !result?.lastError && add?.entries[0]?.label === 'Mixed Case' && result?.result?.command === 'addEntry' && result.result.requestId === 'mixed');
+    const [, chatResult] = await step(command('STATUS', { requestId: 'do-not-confirm' }, chat));
+    check('policy: chat without a user cannot confirm an operator request', !!chatResult && !chatResult.result);
+    const [, unknown] = await step(command('noSuchCommand'));
+    check('policy: an unknown command reports a status', /unknown command.*noSuchCommand/i.test(unknown?.lastError));
+    const [, poll] = await step(command('status', 'status-payload-must-stay-private'));
+    check('policy: status logs omit the argument', !!poll && !output.includes('status-payload-must-stay-private'));
+
     await step(command('setEntries', [{ label: 'Kept', source: 'chat', user: 'Kept', userId: 'v1' }]));
     const [retained, cap] = await step(command('openEntries', { maxEntries: 1, windowSec: 10, requestId: 'cap-A' }));
     check('capacity: retained viewer at the cap refuses the opening and preserves the list',
@@ -251,10 +286,83 @@ export async function testDelivery(mock, url, guard, check) {
       guardServer.close();
     }
     await testSocketRecovery(start, check);
+    await testInstance(folder, start, check);
   } finally {
     await stopChild(child);
     await reset({ trace: false });
     await rm(folder, { recursive: true, force: true });
+  }
+}
+
+// These loopback sockets deliberately reuse an instance ID. Two Streamer.bot
+// profiles copied from one folder can share that ID but have different names.
+export async function testInstance(folder, start, check) {
+  const name = 'Wheel A';
+  const marker = resolve(folder, 'instance-name.txt');
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await once(server, 'listening');
+  const url = 'ws://127.0.0.1:' + server.address().port + '/';
+  const connections = [];
+  server.on('connection', (ws) => {
+    const messages = [];
+    connections.push({ ws, messages });
+    ws.on('message', (raw) => {
+      const m = JSON.parse(raw);
+      messages.push({ ...m, name: m.action?.name });
+      if (ws.readyState === ws.OPEN) ws.send(JSON.stringify({ id: m.id, status: 'ok' }));
+    });
+    ws.on('error', () => {});
+  });
+  const hello = (conn, name) => conn.ws.send(JSON.stringify({ request: 'Hello', info: { instanceId: 'same', name } }));
+  const until = async (predicate, timeout = 2000) => {
+    const end = Date.now() + timeout;
+    while (!predicate() && Date.now() < end) await wait(20);
+    return predicate();
+  };
+  let child;
+  try {
+    await writeFile(marker, '\uFEFF' + name + '\r\n');
+    const text = JSON.stringify({ entries: manual(2) });
+    await writeFile(resolve(folder, 'config.json'), text);
+    child = start(url);
+    if (!await until(() => connections[0])) throw new Error('Missing first profile connection');
+    const first = connections[0];
+    first.ws.send(JSON.stringify({ event: { source: 'General', type: 'Custom' }, data: command('clearEntries', 'all') }));
+    await wait(160);
+    check('profiles: no subscription, push or command before Hello',
+      first.messages.length === 0 && await readFile(resolve(folder, 'config.json'), 'utf8') === text);
+    hello(first, name);
+    const seeded = await until(() => first.messages.length >= 3);
+    check('profiles: matching Hello subscribes and replays the right wheel once',
+      seeded && first.messages[0].request === 'Subscribe'
+      && updates(first.messages.slice(1)).length === 1 && updates(first.messages.slice(1))[0].entries.length === 2
+      && statuses(first.messages.slice(1)).length === 1);
+    first.ws.terminate();
+    if (!await until(() => connections[1], 5500)) throw new Error('Missing second profile connection');
+    const second = connections[1];
+    hello(second, name + ' other');
+    check('profiles: a different name on reconnect receives nothing and releases the guard',
+      await until(() => child.exitCode !== null) && child.exitCode !== 0 && second.messages.length === 0);
+    await stopChild(child);
+
+    child = start(url);
+    if (!await until(() => connections[2])) throw new Error('Missing fresh connection');
+    const silent = connections[2];
+    check('profiles: a silent peer receives nothing and is retried',
+      !!await until(() => connections[3], 10500) && silent.messages.length === 0 && silent.ws.readyState === silent.ws.CLOSED);
+    if (connections[3]) hello(connections[3], undefined);
+    check('profiles: missing name cannot receive the saved draw',
+      await until(() => child.exitCode !== null) && child.exitCode !== 0 && connections[3]?.messages.length === 0);
+    await stopChild(child);
+
+    await writeFile(marker, '  \n');
+    child = start(url);
+    check('profiles: a blank instance file fails before connecting',
+      await until(() => child.exitCode !== null) && child.exitCode !== 0 && connections.length === 4);
+  } finally {
+    await stopChild(child);
+    for (const ws of server.clients) ws.terminate();
+    server.close();
   }
 }
 
