@@ -216,6 +216,25 @@ export async function testDelivery(mock, url, guard, check) {
       updates(fresh).length === 1 && updates(fresh)[0]?.entries.length === 10
       && statuses(fresh).at(-1)?.updateAt === updates(fresh)[0]?.generatedAt && !statuses(fresh).at(-1)?.replayPending);
 
+    await reset({ reject: 'Fortuna Push' });
+    await send(command('setEntries', manual(9)));
+    const denied = await observe((list) => updates(list).length === 2 && statuses(list).filter((s) => s.replayPending).length >= 2);
+    const latest = updates(denied).at(-1);
+    // A fresh receipt is not proof that the latest snapshot was broadcast.
+    const [wrong, pending] = await step(
+      { ...latest, generatedAt: new Date(Date.parse(latest.generatedAt) - 1).toISOString() },
+      { ...latest, generatedAt: 'invalid' }, { ...latest, revision: latest.revision - 1 },
+      { ...latest, entries: null }, command('status'));
+    check('delivery: stale, invalid, wrong-revision and incomplete echoes cannot acknowledge the snapshot',
+      !wrong && pending?.replayPending && pending.updateAt === latest.generatedAt);
+    // Streamer.bot trims fractional zeros. Add one if none can be trimmed
+    // so the wire representation is always different, even on a fast run.
+    const stamp = latest.generatedAt.replace(/\.?0+Z$/, 'Z');
+    const wire = stamp === latest.generatedAt ? stamp.replace('Z', '0Z') : stamp;
+    const [duplicate, confirmed] = await step({ ...latest, generatedAt: wire });
+    check('delivery: equivalent fractional seconds acknowledge the latest snapshot without a resend',
+      !duplicate && confirmed?.replayPending === false && confirmed.updateAt === latest.generatedAt && !confirmed.lastError);
+
     await reset({ reject: 'Fortuna Command' });
     await send(command('status'));
     await wait(250);

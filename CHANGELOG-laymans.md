@@ -1,5 +1,6 @@
 # Coming in the next update
 
+- The dock no longer warns that an update went missing when Streamer.bot shortens its timestamp.
 - The dock waits for your saved limits before opening entries. Spin waits until the list matches the wheel.
 - A missed wheel update can recover automatically. A rejected tag change goes back to its confirmed value, and late replies leave newer edits alone.
 - The eight-ball example keeps a dismissed answer hidden. You can generate the three documentation screenshots again.
