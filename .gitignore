@@ -7,3 +7,4 @@ node_modules/
 test-render*.png
 test-live*.png
 control-render*.png
+*.log

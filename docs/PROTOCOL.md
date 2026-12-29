@@ -27,7 +27,7 @@ wheel-specific** — a Magic 8-ball theme is a valid consumer (docs/THEMING.md).
       "user": "chatter_99", "userId": "u99" }
   ],
   "entryMode": { "open": true, "maxEntries": 25, "windowSec": 120,
-                 "closesAt": "2026-07-16T20:06:00.000Z" },
+                 "closesAt": "2026-07-16T20:06:00.000Z", "liveUntil": null, "closedReason": null },
   "settings": { "removeOnDraw": false, "defaultChatTag": "good" },
   "spin": {
     "spinId": "s_mrn41x2a",
@@ -49,6 +49,15 @@ wheel-specific** — a Magic 8-ball theme is a valid consumer (docs/THEMING.md).
 
 - `revision` rises with every change to the wheel. A `setSettings` change sends an
   update at the same `revision`, because the wheel itself hasn't changed.
+- A timed drawing expires at `entryMode.closesAt`. For an untimed drawing
+  `closesAt` stays null. The sidecar refreshes `liveUntil` every 10 seconds,
+  30 seconds ahead of its clock, without advancing the revision. Hide the banner
+  when that signal expires. A clean stop tries to publish closed state. A restart
+  always starts closed.
+- Both limits apply on opening and after a list change. A retained viewer
+  counts toward `maxEntries`, and every row counts toward 200. A full wheel or
+  viewer list leaves the drawing closed with `closedReason` and no deadline.
+  Opening at a limit also reports an error. Filling the last slot succeeds.
 - `tag` is `good | bad | neutral` — it selects the reveal effect (confetti /
   rain / glow).
 - `spin` is `null` until the first draw. After that it holds the in-flight block
@@ -134,6 +143,23 @@ confirm execution, storage or broadcast. A page serializes its own button
 requests until a reply or timeout. Other pages, connect replays, chat,
 redeems and sidecar messages can still arrive together.
 
+The sidecar sends one action at a time. A matching receipt or an 800 ms
+timeout releases the next send. Only unsent snapshots can replace one another.
+Starting a spin closes the drawing in that same change. The start, reveal
+and identified command outcomes stay ordered. On disconnect the sidecar
+discards pending work and publishes the current wheel on reconnect. It
+abandons an unfinished handshake after 5 seconds, pings every 20 seconds
+and reconnects if the previous ping still has no reply.
+
+Status includes `updateAt`, the `generatedAt` of the latest requested
+wheel snapshot. If Push is rejected or its broadcast does not arrive
+within three seconds of sending, `replayPending` becomes true. The
+sidecar reports the problem until it sees its latest update on the bus.
+An unrelated successful command cannot clear it. The sidecar retries
+the current snapshot once after a second. If delivery still fails,
+subsequent status probes can request another snapshot at most once
+every three seconds. Recovery never repeats an Add or a Spin.
+
 We called the installed Command with pairs of distinct synthetic `!entry`
 arguments on two Streamer.bot 1.0.7 installations. Each round started two
 requests without waiting for the first reply. A pair passed when the
@@ -160,10 +186,24 @@ Status must never clobber the persisted update payload, so it rides the
 `setSettings` that changes nothing, when saves start or stop failing, after a throw
 nothing else caught, and when the sidecar connects. An unknown command
 and an ignored `entry` (closed window or duplicate) send none. Send `status` to force a
-snapshot; the control page probes every 10 seconds.
+snapshot. The control page probes every 10 seconds.
+
+For an operator call to `addEntry`, `setTag`, `openEntries`, `closeEntries`,
+`spin`, `removeDrawn`, `setSettings` or `status`, include a fresh `requestId`
+in the JSON object inside both `value` and `fortunaValue`. Use 1–96 ASCII
+letters, digits, underscores or hyphens. A command without other options can
+send just this object. Older unmarked calls still work.
+
+The corresponding status contains `result` with that ID, the command name,
+`ok` and an optional failure `message`. Match both the ID and command.
+This reports the operation in sidecar memory. Saving the file and relaying
+the overlay are separate steps. No result is stored in the replay. A later
+status without an identified command carries `result: null`.
 
 ```json
 { "type": "fortuna:status", "connected": true,
+  "generatedAt": "2026-07-16T20:04:57.000Z", "revision": 12,
+  "result": { "requestId": "dock-3", "command": "status", "ok": true },
   "entryCount": 7, "chatEntryCount": 4,
   "entryMode": { "open": true, "maxEntries": 25, "windowSec": 120, "secondsLeft": 63 },
   "ready": false, "spinning": false,
@@ -178,10 +218,12 @@ button. It clears when a spin starts, a drawing opens, `clearEntries` runs, or t
 wheel empties any other way. It stays off during a spin, so a drawing closed mid-spin
 shows as ready after the reveal.
 
-`lastError` is the latest failure: a refused command, or a throw in a command, in a
-timer or anywhere else nothing caught it. A launch with no window has no log to read,
-so this note can be the only record. A later refusal can replace a refusal's note, but
-not a thrown error's.
+`lastError` carries a refused command, an exception or a failed action
+receipt. A failed status relay is recorded for the next working request
+to avoid an error loop. A later refusal can replace an earlier refusal.
+An exception stays visible until the next operator command. File diagnostics
+go to `fortuna-sidecar.log` beside the config. The sidecar escapes control
+characters and keeps a recent tail when the log reaches 1 MiB.
 
 - **What clears it:** the next `addEntry`, `removeEntry`, `setTag`, `clearEntries`,
   `setEntries`, `openEntries`, `closeEntries`, `spin`, `removeDrawn` or `setSettings`

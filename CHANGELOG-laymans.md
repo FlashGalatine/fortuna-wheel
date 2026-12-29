@@ -1,3 +1,13 @@
+# What's New in 1.0.24
+
+*2026-12-28*
+
+**Drawings stop when the wheel fills.** Existing viewers count toward the viewer cap, and manually added entries also take up space on the 200-slice wheel. A spin now closes a drawing in one step. Interrupted connections recover automatically, and repeated starts on the same damaged file keep one backup. Keep the new local log private because it can include names and wheel labels.
+
+Restart the sidecar with the updated file. Keep Command and Push on the same blocking queue. The dock and overlay updates follow separately.
+
+---
+
 # What's New in 1.0.22
 
 *2026-12-28*

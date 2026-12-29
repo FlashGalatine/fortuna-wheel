@@ -10,6 +10,15 @@ traceability.
 
 ## [Unreleased]
 
+## [1.0.24] — 2026-12-28
+
+### Sidecar delivery and recovery
+
+- Publish one closed, spinning state at spin start. Serialize actions through a matching receipt or an 800 ms timeout, retain spin and command outcomes and refresh current state on reconnect.
+- Apply both capacity limits to every list change. Refuse an already full drawing and close on the last available slice.
+- Return identified edit results over the existing status relay. Report rejected sends without looping. Renew untimed drawing state every 10 seconds and publish a closed replay on orderly stop where possible.
+- Reuse identical backups and keep a bounded, escaped diagnostic log beside the config. Refuse guard conflicts, cap the handshake wait and detect missed WebSocket pongs.
+
 ## [1.0.22] — 2026-12-28
 
 ### Verification

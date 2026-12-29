@@ -31,8 +31,8 @@
 // Env:  SB_WS_URL (default ws://127.0.0.1:8080/) · FORTUNA_GUARD_PORT (7493)
 //       FORTUNA_CONFIG (config file path override)
 
-import { constants } from 'node:fs';
-import { copyFile, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { appendFileSync, closeSync, constants, ftruncateSync, lstatSync, openSync, readSync, writeSync } from 'node:fs';
+import { copyFile, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { randomInt } from 'node:crypto';
 import { createServer } from 'node:net';
 import { basename, resolve, dirname } from 'node:path';
@@ -45,9 +45,8 @@ const TEMP_PATH = `${CONFIG_PATH}.tmp`;
 const BAD_PATH = `${CONFIG_PATH}.bad`;
 const EXAMPLE_PATH = resolve(__dirname, 'config.example.json');
 const SB_WS_URL = process.env.SB_WS_URL || `ws://127.0.0.1:${process.env.SB_WS_PORT || 8080}/`;
-// Single-instance guard: a second launch (double-click + SB action) exits
-// cleanly instead of double-spinning. Greenroom holds 7495, Zipper 7496;
-// Fortuna takes 7493.
+// Require the guard even on a hidden start. A listener might be another
+// Fortuna instance or an unrelated program.
 const GUARD_PORT = Number(process.env.FORTUNA_GUARD_PORT) || 7493;
 
 const MAX_ENTRIES = 200;
@@ -74,6 +73,15 @@ let config = {
 let activeSpin = null; // in-flight spin block (state:"spinning") + its timers
 let revealTimer = null;
 let windowTimer = null;
+let leaseTimer = null;
+let closedReason = null;
+let stopping = false;
+let result = null; // set only during a synchronous, identified dock command
+let lastStamp = 0;
+function generatedAt() {
+  lastStamp = Math.max(Date.now(), lastStamp + 1);
+  return new Date(lastStamp).toISOString();
+}
 let entriesReady = false; // viewer drawing closed with entries on the wheel — control page highlights Spin
 let lastError = ''; // the latest failure, kept until an operator command comes in (dispatch)
 let lastErrorAt = null;
@@ -161,8 +169,19 @@ async function readConfigFile() {
   }
 }
 
-// The first free name, so a copy that may hold the only good wheel never gets replaced.
+// Reuse a byte-identical backup even across gaps in the numbering. Never
+// overwrite a different copy, including one created while we were checking.
 async function copyConfigAside() {
+  const base = basename(BAD_PATH);
+  const files = await readdir(dirname(BAD_PATH), { withFileTypes: true });
+  let source;
+  for (const file of files) {
+    if (!file.isFile() || !file.name.startsWith(base) || !/^(?:\.\d+)?$/.test(file.name.slice(base.length))) continue;
+    const path = resolve(dirname(BAD_PATH), file.name);
+    source ??= await waitWhileBusy(() => readFile(CONFIG_PATH), 'Could not compare config');
+    const prior = await readFile(path).catch(() => null);
+    if (prior?.equals(source)) return path;
+  }
   for (let n = 0; ; n++) {
     const copyPath = n ? `${BAD_PATH}.${n}` : BAD_PATH;
     try {
@@ -393,53 +412,91 @@ function buildPayload() {
   return {
     type: 'fortuna:update',
     revision: config.revision,
-    generatedAt: new Date().toISOString(),
+    generatedAt: generatedAt(),
     entries: config.entries,
-    entryMode: { open: em.open, maxEntries: em.maxEntries, windowSec: em.windowSec, closesAt },
+    entryMode: {
+      open: em.open, maxEntries: em.maxEntries, windowSec: em.windowSec, closesAt, closedReason,
+      liveUntil: em.open && !em.windowSec ? new Date(Date.now() + 30000).toISOString() : null,
+    },
     settings: { ...config.settings },
     spin: activeSpin || config.lastSpin,
   };
 }
 
-// fortuna:update rides the "Fortuna Push" action so the C# side persists it for
-// the sync-on-connect replay.
-function pushUpdate() {
-  doAction('Fortuna Push', { fortunaPayload: JSON.stringify(buildPayload()) });
+// A receipt confirms queueing. The broadcast confirms the current snapshot
+// made it through Push. Its stamp also distinguishes same-revision settings.
+let updateAt = null;
+let replayError = '';
+let replayTimer;
+let retryAfter = Infinity;
+
+function pushUpdate(keep = false) {
+  const payload = buildPayload();
+  const args = { fortunaPayload: JSON.stringify(payload) };
+  clearTimeout(replayTimer);
+  updateAt = payload.generatedAt;
+  retryAfter = Infinity; // wait until this snapshot actually leaves the queue
+  doAction('Fortuna Push', args, keep, updateAt);
+}
+
+function missedPush(stamp, message) {
+  if (stopping || stamp !== updateAt) return;
+  clearTimeout(replayTimer);
+  const first = !replayError;
+  replayError = message;
+  // Retry a snapshot once, never a command. During a prolonged failure,
+  // subsequent status probes can request a repair at most once per 3 s.
+  if (first) replayTimer = setTimeout(() => pushUpdate(), 1000);
+  pushStatus(true);
+}
+
+function published(payload) {
+  if (payload.generatedAt !== updateAt || payload.revision !== config.revision || !Array.isArray(payload.entries)) return;
+  clearTimeout(replayTimer);
+  if (!replayError) return;
+  replayError = '';
+  pushStatus(true);
 }
 
 // fortuna:status is ephemeral (never persisted) — it rides the "Fortuna Command"
 // relay with the reserved command "__status"; the C# action broadcasts
 // { type:'fortuna:command', command:'__status', value:'<status JSON>' } and the
 // control page unwraps it. dispatch() below ignores it (echo guard).
-function pushStatus() {
+function pushStatus(keep = false) {
   const em = config.entryMode;
   const status = {
     type: 'fortuna:status',
     connected: true,
+    generatedAt: generatedAt(),
+    revision: config.revision,
+    updateAt,
+    replayPending: !!replayError,
+    result,
     entryCount: config.entries.length,
     chatEntryCount: config.entries.filter((e) => e.source === 'chat').length,
     entryMode: {
       open: em.open,
+      closedReason,
       maxEntries: em.maxEntries,
       windowSec: em.windowSec,
       secondsLeft: em.open && em.windowSec > 0 && em.openedAt
         ? Math.max(0, Math.round((Date.parse(em.openedAt) + em.windowSec * 1000 - Date.now()) / 1000))
         : null,
     },
-    ready: entriesReady && !activeSpin, // a drawing closed mid-spin is ready once the spin is over
+    ready: entriesReady && !activeSpin && !replayError, // a drawing closed mid-spin is ready once the spin is over
     spinning: !!activeSpin,
     lastSpin: config.lastSpin ? { label: config.lastSpin.selectedEntry.label, tag: config.lastSpin.selectedEntry.tag } : null,
     settings: { ...config.settings },
     // The standing notes first and the latest failure last, so a time printed after the text sits next
     // to that failure. A failed command or a spin changes lastError and ends neither standing note.
-    lastError: [loadNote, saveNote, lastError].filter(Boolean).join(' · '),
+    lastError: [loadNote, saveNote, replayError, lastError].filter(Boolean).join(' · '),
     lastErrorAt,
   };
   // The reserved pair wins in the C# action, so a Set Argument for `command` inside
   // it can't turn this into a spin. `command`/`value` keep older actions working, at
   // the cost of sending the JSON twice: drop them once those actions are unsupported.
   const json = JSON.stringify(status);
-  doAction('Fortuna Command', { command: '__status', value: json, fortunaCommand: '__status', fortunaValue: json });
+  doAction('Fortuna Command', { command: '__status', value: json, fortunaCommand: '__status', fortunaValue: json }, keep || !!result);
 }
 
 // What every new revision brings, for applyChange and for later()'s catch, which can't call it.
@@ -453,14 +510,17 @@ function raiseRevision(keepReveal = false) {
   if (config.lastSpin?.segments && config.lastSpin.revealRevision !== config.revision) delete config.lastSpin.segments;
 }
 
-function applyChange(keepReveal = false) {
+function applyChange(keepReveal = false, keep = false) {
+  const full = config.entryMode.open && capacityReason();
+  if (full) stopDrawing('full', full);
   raiseRevision(keepReveal);
   persist();
-  pushUpdate();
-  pushStatus();
+  pushUpdate(keep || !!full);
+  pushStatus(keep || !!full);
 }
 
 function noteError(msg, threw = false) {
+  if (result) result = { ...result, ok: false, message: msg };
   if (lastErrorThrew && !threw) return; // an operator command clears it first (dispatch)
   lastError = msg;
   lastErrorAt = new Date().toISOString();
@@ -470,18 +530,18 @@ function noteError(msg, threw = false) {
 function fail(msg) {
   noteError(msg);
   log(msg);
-  pushStatus();
+  pushStatus(true);
 }
 
 // The backstop: a throw is logged and dropped, though it may leave its work half applied.
-// The note carries the error because a hidden launch has no log to read.
+// Make failures visible without having to find the sidecar's local log.
 function noteThrow(what, err) {
   noteError(`${what} failed: ${err?.message ?? err}`, true);
   // Only the stack's frame lines: its first line repeats the message, which can quote a value.
   try {
     log(`${lastError}${err?.name ? ` (${err.name})` : ''}`, String(err?.stack ?? '').split('\n').filter((line) => /^\s+at /.test(line)));
   } catch { /* the note is the record */ }
-  try { pushStatus(); } catch { /* the log line is the record */ }
+  try { pushStatus(true); } catch { /* the log line is the record */ }
 }
 
 // setTimeout for the part of a command that runs later, where the try/catch around
@@ -496,7 +556,7 @@ function later(what, ms, fn) {
       try {
         if (config.revision === revision) raiseRevision();
         persist();
-        pushUpdate();
+        pushUpdate(true);
       } catch { /* noteThrow still reports it */ }
       noteThrow(what, err);
     }
@@ -530,16 +590,10 @@ function chatEntry(user, userId) {
     (userId && e.userId === userId) || (!userId && e.user && e.user.toLowerCase() === name.toLowerCase())
   ));
   if (dupe) return;
-  const chatCount = config.entries.filter((e) => e.source === 'chat').length;
-  if (chatCount >= config.entryMode.maxEntries) { closeEntryWindow('full'); return; }
   const entry = addEntry({ label: name, tag: config.settings.defaultChatTag, source: 'chat', user: name, userId });
   if (!entry) return;
   log(`chat entry: ${entry.label} (${config.entries.filter((e) => e.source === 'chat').length}/${config.entryMode.maxEntries})`);
-  if (config.entries.filter((e) => e.source === 'chat').length >= config.entryMode.maxEntries) {
-    closeEntryWindow('full');
-  } else {
-    applyChange(true);
-  }
+  applyChange(true);
 }
 
 function openEntryWindow(opts) {
@@ -551,23 +605,45 @@ function openEntryWindow(opts) {
   }
   entriesReady = false;
   if (windowTimer) { clearTimeout(windowTimer); windowTimer = null; }
+  clearInterval(leaseTimer);
+  closedReason = capacityReason();
+  if (closedReason) {
+    noteError('openEntries: ' + closedReason);
+    stopDrawing('full', closedReason);
+    applyChange(true, true);
+    return;
+  }
   if (config.entryMode.windowSec > 0) {
     windowTimer = later("an entry window's close", config.entryMode.windowSec * 1000, () => { windowTimer = null; closeEntryWindow('time'); });
+  } else {
+    // An untimed window cannot stay open on a stale persisted replay forever.
+    leaseTimer = setInterval(() => pushUpdate(), 10000);
   }
   log(`entries OPEN (max ${config.entryMode.maxEntries}${config.entryMode.windowSec ? `, ${config.entryMode.windowSec}s window` : ''})`);
-  applyChange();
+  applyChange(false, true);
 }
 
-function closeEntryWindow(reason) {
+function capacityReason() {
+  if (config.entries.length >= MAX_ENTRIES) return `wheel is full (${MAX_ENTRIES})`;
+  const viewers = config.entries.filter((e) => e.source === 'chat').length;
+  return viewers >= config.entryMode.maxEntries ? 'viewer limit reached' : null;
+}
+
+function stopDrawing(reason, detail = null) {
   if (windowTimer) { clearTimeout(windowTimer); windowTimer = null; }
+  clearInterval(leaseTimer);
   const wasOpen = config.entryMode.open;
   config.entryMode.open = false;
   config.entryMode.openedAt = null;
-  // READY: the drawing filled up or timed out (or was closed manually with
-  // entries collected) — the control page lights the Spin button.
-  if (wasOpen && config.entries.length > 0) entriesReady = true;
+  closedReason = detail;
+  if (reason === 'spin' || reason === 'shutdown') entriesReady = false;
+  else if (wasOpen && config.entries.length > 0) entriesReady = true;
   log(`entries CLOSED (${reason}) — ${config.entries.length} on the wheel${entriesReady ? ', READY' : ''}`);
-  applyChange(reason === 'time' || reason === 'full');
+}
+
+function closeEntryWindow(reason) {
+  stopDrawing(reason);
+  applyChange(reason === 'time', true);
 }
 
 // ── Spin engine ───────────────────────────────────────────────────────────────
@@ -575,7 +651,7 @@ function closeEntryWindow(reason) {
 function spin(opts) {
   if (activeSpin) { fail('spin: already spinning'); return; }
   if (config.entries.length < 1) { fail('spin: the wheel is empty'); return; }
-  if (config.entryMode.open) closeEntryWindow('spin'); // this wheel is set; one opened mid-spin feeds the next
+  if (config.entryMode.open) stopDrawing('spin'); // this wheel is set; one opened mid-spin feeds the next
 
   const n = config.entries.length;
   const selectedIndex = randomInt(n);
@@ -608,7 +684,7 @@ function spin(opts) {
   });
   entriesReady = false;
   log(`SPIN → [${selectedIndex}] "${activeSpin.selectedEntry.label}" (${activeSpin.selectedEntry.tag}), ${activeSpin.durationMs}ms, ${activeSpin.extraSpins} turns${removeAfter ? ', remove after' : ''}`);
-  applyChange();
+  applyChange(false, true);
 }
 
 function reveal(removeAfter) {
@@ -620,7 +696,7 @@ function reveal(removeAfter) {
   activeSpin = null; // before anything that can throw, so the next spin isn't refused
   if (removeAfter) removeEntryById(config.lastSpin.selectedEntry.id);
   log(`REVEALED "${config.lastSpin.selectedEntry.label}"${removeAfter ? ' (removed from wheel)' : ''}`);
-  applyChange();
+  applyChange(false, true);
 }
 
 function removeEntryById(id) {
@@ -634,10 +710,21 @@ function removeEntryById(id) {
 // Every other command an operator can send clears the error note, so a new one counts by default.
 const NOT_OPERATOR_COMMANDS = ['entry', 'status'];
 
+// A token inside the existing value survives both current and older action
+// pastes. The result is ephemeral. Neither Push replay nor a queue receipt
+// can confirm that the dock's edit was applied.
+const IDENTIFIED = new Set(['addEntry', 'setTag', 'openEntries', 'closeEntries', 'spin', 'removeDrawn', 'setSettings', 'status']);
+function commandResult(command, value, user) {
+  if (user || !IDENTIFIED.has(command)) return null;
+  const id = parseJson(value)?.requestId;
+  return typeof id === 'string' && /^[a-zA-Z0-9_-]{1,96}$/.test(id)
+    ? { requestId: id, command, ok: true } : null;
+}
+
 function dispatch(command, value, user, userId) {
   if (command === '__status') return; // our own status relay echoing back
   log(`command: ${command.slice(0, 120)}${value ? ' ' + value.slice(0, 120) : ''}${user ? ` (from ${user.slice(0, 60)})` : ''}`);
-  // The note is the only record on a hidden launch, so chat can't clear it, only the next
+  // Keep failures visible in the dock. Chat can't clear the note, only the next
   // operator command with no user behind it. No user just means it didn't come from chat: a
   // control page click, but also a timed action, which nobody may be watching. If the command
   // fails, it sets a new note. Chat, redeems and the page's own status probes don't count
@@ -685,9 +772,7 @@ function dispatch(command, value, user, userId) {
       applyChange();
       return;
     }
-    // Batched full-list replace — a caller sends ONE of these instead of a burst of
-    // DoActions (Streamer.bot bleeds arguments between action invocations that arrive
-    // within a few ms).
+    // Replace the list as a single operation, including the capacity check.
     case 'setEntries': {
       const arr = parseJson(value);
       if (!Array.isArray(arr)) { fail('setEntries: expected a JSON array'); return; }
@@ -724,7 +809,10 @@ function dispatch(command, value, user, userId) {
       pushStatus();
       return;
     }
-    case 'status': pushStatus(); return;
+    case 'status':
+      if (replayError && Date.now() >= retryAfter) pushUpdate();
+      pushStatus();
+      return;
     default:
       [lastError, lastErrorAt, lastErrorThrew] = noteBefore; // an unknown command doesn't count
       log(`unknown command "${command.slice(0, 120)}" — ignored`);
@@ -734,41 +822,60 @@ function dispatch(command, value, user, userId) {
 // ── Streamer.bot WS client ────────────────────────────────────────────────────
 
 function connectSb() {
-  if (sbWs && sbWs.readyState === WebSocket.OPEN) return;
+  if (stopping || sbWs) return;
   try {
-    sbWs = new WebSocket(SB_WS_URL);
-    sbWs.on('open', () => {
-      if (sbReconnectTimer) { clearTimeout(sbReconnectTimer); sbReconnectTimer = null; }
-      // Lowercase `general` — the SB Subscribe case gotcha (delivered events carry
-      // capitalized 'General'; a capitalized Subscribe silently receives nothing).
-      sbWs.send(JSON.stringify({ request: 'Subscribe', id: String(++sbMsgId), events: { general: ['Custom'] } }));
-      log(`Connected to Streamer.bot at ${SB_WS_URL}`);
-      // Re-seed the persisted SB global so a restarted SB (or first install)
-      // replays real state, and the control page hears we're alive.
-      pushUpdate();
-      pushStatus();
+    const ws = new WebSocket(SB_WS_URL, { handshakeTimeout: 5000 });
+    sbWs = ws;
+    let ping;
+    let alive = true;
+    ws.on('pong', () => { alive = true; });
+    ws.on('open', () => {
+      ping = setInterval(() => {
+        if (!alive) { ws.terminate(); return; }
+        if (ws.readyState !== WebSocket.OPEN) return;
+        alive = false;
+        ws.ping();
+      }, 20000);
+      // Subscribe uses a lowercase key even though delivered events say General.
+      ws.send(JSON.stringify({ request: 'Subscribe', id: String(++sbMsgId), events: { general: ['Custom'] } }));
+      log('Connected to Streamer.bot');
+      pushUpdate(true);
+      pushStatus(true);
     });
-    sbWs.on('close', () => { sbWs = null; scheduleSbReconnect(); });
-    sbWs.on('error', (e) => { log(`SB WS error: ${e.message} — is SB's WebSocket Server on ${SB_WS_URL} with auth OFF?`); });
-    sbWs.on('message', (raw) => {
+    ws.on('close', () => {
+      clearInterval(ping);
+      if (ws !== sbWs) return;
+      discardPending();
+      sbWs = null;
+      scheduleSbReconnect();
+    });
+    ws.on('error', (e) => log(`SB WS error: ${e.message}`));
+    ws.on('message', (raw) => {
+      if (ws !== sbWs) return;
       let m;
       try { m = JSON.parse(raw.toString()); } catch { return; }
-      if (m && m.id && !m.event) return; // request acks
+      if (m?.id && !m.event) { finishAction(m); return; }
+      if (stopping) return;
       if (!(m && m.event && m.event.source === 'General' && m.event.type === 'Custom')) return;
       let d = m.data;
       if (typeof d === 'string') { try { d = JSON.parse(d); } catch { return; } }
-      // Echo-loop guard: this client also hears its own fortuna:update broadcasts.
-      // Consume ONLY the command channel. Its own status arrives there too, as
-      // "__status", and dispatch() drops it.
+      // The only work triggered by our update echo is to finish publication.
+      if (d?.type === 'fortuna:update') { published(d); return; }
       if (!d || typeof d !== 'object' || d.type !== 'fortuna:command') return;
       // The String() calls belong inside the try. The action only relays strings, so a field
       // that throws here marks a bad relay, and running it with that field blank could do
       // harm: clearEntries reads a blank value as "all". A field that doesn't throw, like {}
       // or [], still converts and runs, as it always has.
       try {
-        dispatch(String(d.command ?? ''), String(d.value ?? ''), d.user == null ? '' : String(d.user), d.userId == null ? '' : String(d.userId));
+        const command = String(d.command ?? '');
+        const value = String(d.value ?? '');
+        const user = d.user == null ? '' : String(d.user);
+        result = commandResult(command, value, user);
+        dispatch(command, value, user, d.userId == null ? '' : String(d.userId));
       } catch (err) {
         noteThrow('a command', err);
+      } finally {
+        result = null;
       }
     });
   } catch {
@@ -777,19 +884,103 @@ function connectSb() {
 }
 
 function scheduleSbReconnect() {
-  if (sbReconnectTimer) return;
+  if (stopping || sbReconnectTimer) return;
   sbReconnectTimer = setTimeout(() => { sbReconnectTimer = null; connectSb(); }, 3000);
 }
 
-function doAction(name, args) {
-  if (!sbWs || sbWs.readyState !== WebSocket.OPEN) return false;
+// Streamer.bot replies when it queues a run. This orders this socket's sends
+// only. A blocking queue is still required for runs from other clients or chat.
+const pending = [];
+let sending = null;
+
+function discardPending() {
+  clearTimeout(replayTimer);
+  pending.length = 0;
+  clearTimeout(sending?.timer);
+  sending = null;
+}
+
+function nextAction() {
+  if (sending || !pending.length || sbWs?.readyState !== WebSocket.OPEN) return;
+  const item = pending.shift();
+  const id = String(++sbMsgId);
+  const timer = setTimeout(() => finishAction({ id, status: 'timeout' }), 800);
+  sending = { id, timer, name: item.name, stamp: item.stamp };
+  if (item.stamp && item.stamp === updateAt && !stopping) {
+    retryAfter = Date.now() + 3000;
+    replayTimer = setTimeout(() => missedPush(item.stamp, 'No broadcast from Fortuna Push. Check the action.'), 3000);
+  }
   try {
-    sbWs.send(JSON.stringify({ request: 'DoAction', id: String(++sbMsgId), action: { name }, args }));
-    return true;
-  } catch { return false; }
+    sbWs.send(JSON.stringify({ request: 'DoAction', id, action: { name: item.name }, args: item.args }));
+  } catch (err) {
+    clearTimeout(timer);
+    log(`Streamer.bot send failed: ${err.message}`);
+    discardPending();
+    sbWs.terminate();
+  }
+}
+
+function finishAction(reply) {
+  if (!sending || reply.id !== sending.id) return;
+  const { timer, name, stamp } = sending;
+  clearTimeout(timer);
+  sending = null;
+  if (reply.status === 'timeout') {
+    log(`No receipt for ${name} after 800 ms. Execution unknown.`);
+  } else if (reply.status !== 'ok') {
+    const message = `Streamer.bot could not run ${name}: ${String(reply.error ?? reply.status).slice(0, 200)}`;
+    log(message);
+    // A failed status must never recursively send another status.
+    if (name === 'Fortuna Push') missedPush(stamp, message);
+    else noteError(message);
+  }
+  nextAction();
+}
+
+function doAction(name, args, keep, stamp) {
+  if (sbWs?.readyState !== WebSocket.OPEN) return;
+  // Replace only pending snapshots of the same kind. Never move a later
+  // snapshot across an outcome, spin start or reveal.
+  if (!keep) {
+    for (let i = pending.length - 1; i >= 0 && !pending[i].keep; i--) {
+      if (pending[i].name === name) { pending.splice(i, 1); break; }
+    }
+  }
+  pending.push({ name, args, keep, stamp });
+  nextAction();
 }
 
 // ── Entry point ───────────────────────────────────────────────────────────────
+
+// Keep a bounded tail next to the selected config even on hidden starts. A
+// missing, read-only or locked log must never prevent the wheel from running.
+const LOG_PATH = resolve(dirname(CONFIG_PATH), 'fortuna-sidecar.log');
+const LOG_LIMIT = 1024 * 1024;
+let logWarning = false;
+function appendLog(line) {
+  if (resolve(CONFIG_PATH).toLowerCase() === LOG_PATH.toLowerCase()) return;
+  let fd;
+  try {
+    const bytes = Buffer.from(line + '\n');
+    const stat = lstatSync(LOG_PATH, { throwIfNoEntry: false });
+    if (stat && (!stat.isFile() || stat.nlink > 1)) throw new Error('expected a regular log file');
+    if (bytes.length > LOG_LIMIT / 2) return;
+    if (stat && stat.size + bytes.length > LOG_LIMIT) {
+      fd = openSync(LOG_PATH, 'r+');
+      const tail = Buffer.alloc(LOG_LIMIT / 2);
+      const n = readSync(fd, tail, 0, tail.length, stat.size - tail.length);
+      const start = tail.indexOf(10);
+      ftruncateSync(fd, 0);
+      if (start >= 0 && start + 1 < n) writeSync(fd, tail.subarray(start + 1, n), 0, n - start - 1, 0);
+    }
+    appendFileSync(LOG_PATH, bytes);
+  } catch {
+    if (!logWarning) console.warn('[fortuna] Could not write fortuna-sidecar.log');
+    logWarning = true;
+  } finally {
+    if (fd !== undefined) { try { closeSync(fd); } catch {} }
+  }
+}
 
 // One call is one physical line, plus a stack's frame lines. Viewer text can hold newlines and
 // terminal escapes (JSON "\n" and "\u001b" decode into a label), and a forged line would look
@@ -797,7 +988,9 @@ function doAction(name, args) {
 // direction controls, which can reorder how a line displays.
 function log(msg, frames = []) {
   const printable = (text) => String(text).replace(/[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
-  console.log(`[${new Date().toISOString()}] [fortuna] ${printable(msg)}${frames.map((frame) => `\n${printable(frame)}`).join('')}`);
+  const line = `[${new Date().toISOString()}] [fortuna] ${printable(msg)}${frames.map((frame) => `\n${printable(frame)}`).join('')}`;
+  appendLog(line);
+  console.log(line);
 }
 
 // A closed stdout or stderr (the reader of a "| tee" exited, or a launcher left node running)
@@ -814,11 +1007,11 @@ function acquireGuard() {
     const guard = createServer((socket) => socket.on('error', () => {}).destroy());
     guard.on('error', (err) => {
       if (err.code === 'EADDRINUSE') {
-        log(`Another Fortuna sidecar is already running (guard port :${GUARD_PORT}) — exiting.`);
-        process.exit(0);
+        log(`Guard port :${GUARD_PORT} is in use. Check the listener before starting Fortuna.`);
+      } else {
+        log(`guard port error: ${err.message}`);
       }
-      log(`guard port error: ${err.message} — continuing without the single-instance guard`);
-      res();
+      process.exit(1);
     });
     guard.listen(GUARD_PORT, '127.0.0.1', () => res());
   });
@@ -837,13 +1030,29 @@ async function main() {
   process.on('unhandledRejection', backstop);
   connectSb();
   const shutdown = async () => {
+    if (stopping) return;
+    stopping = true;
     log('shutting down');
-    if (revealTimer) clearTimeout(revealTimer);
-    if (windowTimer) clearTimeout(windowTimer);
-    try { sbWs?.close(); } catch {}
-    // Let a running save finish, but a stalled one can't hold up the exit: config.json keeps the
-    // last whole save, and the next start removes the temp file.
+    clearTimeout(sbReconnectTimer);
+    clearTimeout(replayTimer);
+    clearTimeout(revealTimer);
+    clearTimeout(windowTimer);
+    clearInterval(leaseTimer);
+    // Save and network cleanup share a deadline. A missing receipt or a stalled
+    // write must never hold the process open indefinitely.
     setTimeout(() => { log('stopping with the last change unsaved'); process.exit(0); }, SHUTDOWN_SAVE_WAIT_MS);
+    if (config.entryMode.open || activeSpin) {
+      const interrupted = !!activeSpin;
+      activeSpin = null;
+      stopDrawing('shutdown');
+      raiseRevision(!interrupted);
+      persist();
+      pushUpdate(true);
+      pushStatus(true);
+    }
+    const started = Date.now();
+    while ((sending || pending.length) && Date.now() - started < 1700) await sleep(20);
+    try { sbWs?.close(); } catch {}
     await saveLoop;
     process.exit(0);
   };
