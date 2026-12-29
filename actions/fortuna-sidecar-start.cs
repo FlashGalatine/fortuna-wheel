@@ -42,8 +42,29 @@ public class CPHInline
         if (!File.Exists(Path.Combine(folder, "fortuna-sidecar.mjs")))
             return "Missing fortuna-sidecar.mjs in " + folder;
         string ws = Path.Combine(folder, "node_modules", "ws");
-        if (!File.Exists(Path.Combine(ws, "package.json")) || !File.Exists(Path.Combine(ws, "index.js")))
-            return @"Missing or incomplete node_modules\ws. Run npm ci --omit=dev in " + folder;
+        const string prefix = @"Missing or incomplete node_modules\ws. Run npm ci --omit=dev in ";
+        if (!File.Exists(Path.Combine(ws, "package.json")) || !File.Exists(Path.Combine(ws, "index.js"))
+            || !File.Exists(Path.Combine(ws, "wrapper.mjs")))
+            return prefix + folder;
+
+        // Load the same ES module as the sidecar, including its transitive files.
+        // A successful Process.Start alone can hide an immediate import failure.
+        var probe = new ProcessStartInfo();
+        probe.FileName = "node";
+        probe.Arguments = "--input-type=module --eval \"import WebSocket from 'ws'; if (typeof WebSocket !== 'function') process.exitCode = 1;\"";
+        probe.WorkingDirectory = folder;
+        probe.UseShellExecute = true; // retain the same socket isolation as the launcher
+        probe.WindowStyle = ProcessWindowStyle.Hidden;
+        using (Process child = Process.Start(probe))
+        {
+            if (child == null) return "Cannot start Node to check ws. Check node on PATH.";
+            if (!child.WaitForExit(5000))
+            {
+                try { child.Kill(); } catch (InvalidOperationException) { } // exited just before Kill
+                return "Node timed out checking ws. Check node on PATH and run npm ci --omit=dev in " + folder;
+            }
+            if (child.ExitCode != 0) return prefix + folder;
+        }
         return null;
     }
 

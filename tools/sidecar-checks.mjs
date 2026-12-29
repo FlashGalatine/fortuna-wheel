@@ -99,11 +99,11 @@ export async function testDelivery(mock, url, guard, check) {
     check('policy: empty reward names the viewer without starting a spin',
       !extra && !empty?.spinning && empty?.lastError === 'redeem from viewer refused: the wheel is empty');
     const [, problem] = await step({ ...command('removeEntry'), value: { toString: 1 } });
-    const [, retry] = await step(command('spin', '', { origin: 'reward', userId: 'u2' }));
+    const [, rewardRefusal] = await step(command('spin', '', { origin: 'reward', userId: 'u2' }));
     const [, polled] = await step(command('status'));
     check('policy: keep the failed command and a refused reward visible together',
-      /a command failed/.test(problem?.lastError) && retry?.lastError.includes(problem.lastError)
-      && retry.lastError.includes('redeem from u2 refused: the wheel is empty') && polled?.lastError === retry.lastError);
+      /a command failed/.test(problem?.lastError) && rewardRefusal?.lastError.includes(problem.lastError)
+      && rewardRefusal.lastError.includes('redeem from u2 refused: the wheel is empty') && polled?.lastError === rewardRefusal.lastError);
     const [add, result] = await step(command('ADDENTRY', { label: 'Mixed Case', requestId: 'mixed' }));
     check('policy: normalize operator commands before matching request IDs',
       !result?.lastError && add?.entries[0]?.label === 'Mixed Case' && result?.result?.command === 'addEntry' && result.result.requestId === 'mixed');
@@ -179,6 +179,43 @@ export async function testDelivery(mock, url, guard, check) {
     const rejected = await observe((list) => statuses(list).some((s) => /could not run Fortuna Push/.test(s.lastError)));
     check('delivery: a rejected Push is visible on the status channel',
       statuses(rejected).some((s) => /could not run Fortuna Push.*not found/.test(s.lastError)));
+    const failed = updates(rejected).at(-1);
+    await send(command('setSettings', { requestId: 'noop', removeOnDraw: true }));
+    const noChange = statuses(await observe((list) => statuses(list).some((s) => s.result?.requestId === 'noop'))).at(-1);
+    check('delivery: a successful no-op cannot erase the missing Push or enable a draw',
+      noChange?.result?.ok && noChange.replayPending && !noChange.ready && /Fortuna Push/.test(noChange.lastError));
+    // Restore Push without another edit. Only the snapshot may be repeated.
+    await reset();
+    const synced = await observe((list) => statuses(list).some((s) => s.replayPending === false), 3000);
+    const retry = updates(synced)[0];
+    const restored = statuses(synced).at(-1);
+    check('delivery: one fresh Push repairs a closed wheel without repeating the Add',
+      updates(synced).length === 1 && !retry?.entryMode.open && retry?.revision === failed?.revision
+      && retry.generatedAt > failed.generatedAt && retry.entries.filter((e) => e.label === 'After rejection').length === 1
+      && !restored?.lastError && restored?.updateAt === retry.generatedAt && !restored.result);
+
+    await reset({ reject: 'Fortuna Push' });
+    await send(command('setEntries', manual(11)));
+    const again = await observe((list) => updates(list).length === 2, 2200);
+    await send(command('status'), command('status'));
+    await wait(200);
+    check('delivery: repeated rejection and polling do not create a retry loop',
+      updates(again).length === 2 && updates(await calls()).length === 2 && statuses(await calls()).at(-1)?.replayPending);
+    // A stale broadcast must not clear the fault. A queue receipt for a new
+    // Push also says nothing about whether that action executed.
+    await reset({ fail: 'Fortuna Push' });
+    await send(failed, command('setEntries', manual(10)));
+    const queued = await observe(firstStatus);
+    check('delivery: an older echo and an accepted but failed Push keep replay pending',
+      statuses(queued).at(-1)?.replayPending && updates(queued)[0]?.entries.length === 10);
+    await reset();
+    await wait(3300);
+    await send(command('status'));
+    const fresh = await observe((list) => statuses(list).some((s) => s.replayPending === false));
+    check('delivery: a later status repairs only the latest list after repeated failures',
+      updates(fresh).length === 1 && updates(fresh)[0]?.entries.length === 10
+      && statuses(fresh).at(-1)?.updateAt === updates(fresh)[0]?.generatedAt && !statuses(fresh).at(-1)?.replayPending);
+
     await reset({ reject: 'Fortuna Command' });
     await send(command('status'));
     await wait(250);

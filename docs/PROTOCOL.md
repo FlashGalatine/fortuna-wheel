@@ -239,6 +239,15 @@ discards pending work and publishes the current wheel on reconnect. It
 abandons an unfinished handshake after 5 seconds, pings every 20 seconds
 and reconnects if the previous ping still has no reply.
 
+Status includes `updateAt`, the `generatedAt` of the latest requested
+wheel snapshot. If Push is rejected or its broadcast does not arrive
+within three seconds of sending, `replayPending` becomes true. The
+sidecar reports the problem until it sees its latest update on the bus.
+An unrelated successful command cannot clear it. The sidecar retries
+the current snapshot once after a second. If delivery still fails,
+subsequent status probes can request another snapshot at most once
+every three seconds. Recovery never repeats an Add or a Spin.
+
 We called the installed Command with pairs of distinct synthetic `!entry`
 arguments on two Streamer.bot 1.0.7 installations. Each round started two
 requests without waiting for the first reply. A pair passed when the
@@ -279,6 +288,17 @@ The corresponding status contains `result` with that ID, the command name,
 This reports the operation in sidecar memory. Saving the file and relaying
 the overlay are separate steps. No result is stored in the replay. A later
 status without an identified command carries `result: null`.
+
+Match the result separately from the snapshot. A late result can settle
+the same pending request without replacing a newer status or draft.
+A rejected tag edit reverts to the last reported row. Highlighted tags
+are unconfirmed. Check the list after a timeout or disconnect.
+
+Open entries and the settings controls wait for a valid status on each
+connection. Spin also requires the current list, matching revision and
+entry count, and no unresolved tag edit or replay fault. When present,
+`updateAt` sets the earliest acceptable list timestamp. An untimed
+drawing may renew that timestamp without changing revision.
 
 ```json
 { "type": "fortuna:status", "connected": true,

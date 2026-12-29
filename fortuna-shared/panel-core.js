@@ -29,6 +29,17 @@
 (() => {
   'use strict';
 
+  // A dated reset can have a lower revision than an undated legacy replay.
+  // Use revisions only at equal times or when neither snapshot has a date.
+  window.__FORTUNA_IS_OLDER = (previous, next) => {
+    if (!previous) return false;
+    const before = Date.parse(previous.generatedAt);
+    const after = Date.parse(next.generatedAt);
+    if (Number.isFinite(before) !== Number.isFinite(after)) return Number.isFinite(before);
+    if (Number.isFinite(before) && before !== after) return after < before;
+    return (next.revision ?? 0) < (previous.revision ?? 0);
+  };
+
   const q = (() => { try { return new URLSearchParams(location.search); } catch { return new URLSearchParams(''); } })();
   const shortcut = q.get('sbport') || '';
   const port = /^\d{1,5}$/.test(shortcut) && Number(shortcut) >= 1 && Number(shortcut) <= 65535
