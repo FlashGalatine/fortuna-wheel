@@ -240,7 +240,10 @@ abandons an unfinished handshake after 5 seconds, pings every 20 seconds
 and reconnects if the previous ping still has no reply.
 
 Status includes `updateAt`, the `generatedAt` of the latest requested
-wheel snapshot. If Push is rejected or its broadcast does not arrive
+wheel snapshot. Confirmation requires the same revision, an entry list
+and the same instant to the millisecond. Streamer.bot can trim trailing
+zeros from fractional seconds when broadcasting the update.
+If Push is rejected or its broadcast does not arrive
 within three seconds of sending, `replayPending` becomes true. The
 sidecar reports the problem until it sees its latest update on the bus.
 An unrelated successful command cannot clear it. The sidecar retries

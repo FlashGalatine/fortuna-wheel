@@ -13,6 +13,10 @@ traceability.
 
 ## [Unreleased]
 
+### Fixed
+
+- Match Push timestamps to the millisecond when Streamer.bot trims fractional zeros. This prevents spurious delivery warnings and retries.
+
 ### Pre-merge corrections
 
 - Confirm the latest Push broadcast and retry a missed snapshot without repeating a command. Keep the error visible until publication succeeds.

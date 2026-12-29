@@ -466,7 +466,9 @@ function missedPush(stamp, message) {
 }
 
 function published(payload) {
-  if (payload.generatedAt !== updateAt || payload.revision !== config.revision || !Array.isArray(payload.entries)) return;
+  // Streamer.bot can shorten fractional seconds on the wire (.590Z becomes .59Z).
+  if (typeof payload.generatedAt !== 'string' || Date.parse(payload.generatedAt) !== Date.parse(updateAt)
+    || payload.revision !== config.revision || !Array.isArray(payload.entries)) return;
   clearTimeout(replayTimer);
   if (!replayError) return;
   replayError = '';
