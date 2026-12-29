@@ -2,9 +2,9 @@
 
 Reviewed 28 December 2026 against `main` at [`e4b6305`](https://github.com/FlashGalatine/fortuna-wheel/commit/e4b63052b83d113e64b269532803756fe20e9922). The package still says 1.0.12. This revision also includes the [unreleased changes](../CHANGELOG.md#unreleased) after the 1.0.12 release commit `c0ff3a2`.
 
-**Before the next viewer drawing, verify the action queue, the submitted limits and the space left on the wheel.** In a browser test, the operator entered 50 viewers and 60 seconds. After a routine status refresh, the page requested 25 places with no timeout. A full wheel can also invite viewers to enter and then refuse them.
+**Before the next viewer drawing, verify the action queue, the submitted limits and the space left on the wheel.** At the audit baseline, in a browser test, the operator entered 50 viewers and 60 seconds. After a routine status refresh, the page requested 25 places with no timeout. A full wheel could also invite viewers to enter and then refuse them.
 
-The 18 November review covered this same commit. Of its 16 findings, 15 remain active and FOR-14 stays deferred. The three December additions bring the total to 18 active items and one deferred. Address FOR-01, FOR-02 and FOR-18 before relying on a viewer drawing. Check FOR-17 and FOR-19 on each installation.
+The 18 November review covered this same commit. Of its 16 findings, 15 were active and FOR-14 stays deferred. The three December additions brought the total to 18 active items and one deferred. Install the FOR-01, FOR-02 and FOR-18 changes together before relying on a viewer drawing. Check FOR-17 and FOR-19 on each installation.
 
 The findings and installation inventory below describe the audit baseline. Dated notes in each sprint record later work.
 
@@ -101,6 +101,8 @@ A disposable copy of the suite still passed all 398 checks after omitting the re
 **Exit check.** Under delayed replies and overlap, one spin on an open drawing emits one initial Push/status pair and a separate reveal. Verify the retained-viewer case, 199 and 200 manual entries, an edit that fills the wheel, restart, stalled socket, action failure and config recovery. Test both current and older pasted actions.
 
 ### Sprint 3 · Keep edits and report failures
+
+**28 December 2026 · Dock checks passed.** FOR-02, FOR-04 and FOR-08 passed **445/445 standard and 88/88 render checks** on Windows with no skips. The five timing cases each sent one 50/60 request. Two separate Edge docks also ran against a real sidecar on the mock. One edited settings while the other drafted limits across the normal poll. That drawing closed after 60.003 seconds. Layout checks covered ten widths from 320 to 760 pixels. Install the Sprint 2 sidecar before refreshing the dock so it can match results.
 
 - **FOR-02.** Keep changes from the first keystroke until the sidecar confirms that edit or the operator cancels it. Mark unsaved fields, let Escape revert a field and preserve edits made during a save. Disable settings until the first valid status after each connection. Send only the changed setting. A queue receipt, an unrelated status or an update from another dock cannot confirm an edit.
 - **FOR-04.** Distinguish offline transport, rejected requests, action errors and a silent sidecar. Match failures by request where possible. Keep an unsent or rejected Add, ignore old lists and warn when a response reports Default. On timeout or disconnect preserve the draft, show uncertainty and avoid replaying a spin or addition.

@@ -19,12 +19,12 @@
   h1 .dot { display:inline-block; width:9px; height:9px; border-radius:50%; background:var(--bad); margin-right:8px; vertical-align:1px; }
   body:not(.offline) h1 .dot { background: var(--ok); }
   .sub { color:var(--muted); font-size:12px; margin-bottom:14px; }
-  .warn { display:none; color:#ffd7dd; background:#241318; border:1px solid var(--bad);
-    border-radius:8px; padding:9px 12px; font-size:12.5px; line-height:1.45; margin:0 0 12px; }
-  body.no-sidecar .warn { display:block; }
-  .warn b { color:#fff; }
-  .warn code { background:#3a1a20; padding:.05em .4em; border-radius:4px; color:#ffd7dd; }
-  fieldset { border:1px solid var(--edge); border-radius:8px; background:var(--panel); margin:0 0 12px; padding:12px 14px; }
+  .warn { color:#ffd7dd; background:#241318; border:1px solid var(--bad);
+    border-radius:8px; padding:9px 12px; font-size:12.5px; line-height:1.45; margin:0 0 12px; overflow-wrap:anywhere; }
+  body:not(.offline) #offline-note, body:not(.no-sidecar) #sidecar-note { display:none; }
+  .dirty { outline:2px solid var(--acc); outline-offset:1px; }
+  #draft-note, #queue-note { color:var(--acc); margin:0 0 12px; font-size:13px; }
+  fieldset { min-width:0; overflow-wrap:anywhere; border:1px solid var(--edge); border-radius:8px; background:var(--panel); margin:0 0 12px; padding:12px 14px; }
   legend { padding:0 6px; color:var(--muted); font-size:11px; text-transform:uppercase; letter-spacing:.1em; }
   label { display:block; color:var(--muted); font-size:12px; margin:8px 0 3px; }
   input[type=text], input[type=number], select { padding:7px 9px; border:1px solid var(--edge); border-radius:6px; background:#10141a; color:var(--ink); font:inherit; }
@@ -32,8 +32,12 @@
   .chk { display:flex; align-items:center; gap:7px; margin:0; color:var(--ink); font-size:13px; cursor:pointer; }
   .chk input { accent-color: var(--acc); width:15px; height:15px; }
   .hint { color:var(--muted); font-size:11.5px; margin-top:6px; }
-  .row { display:flex; gap:8px; align-items:flex-end; }
-  .row > div { flex:1 1 auto; }
+  .row { display:flex; gap:8px; align-items:flex-end; flex-wrap:wrap; }
+  .row > div { flex:1 1 auto; min-width:110px; }
+  .row > .btns { flex:0 0 auto; }
+  .drawing > div:first-child { flex-basis:76px; min-width:80px; }
+  .drawing > div:nth-child(2) { flex-basis:162px; }
+  @media (max-width:480px) { .row > div:first-child { flex-basis:100%; } }
   button { padding:7px 14px; border:1px solid var(--edge); border-radius:6px; background:#232a35; color:var(--ink); font:inherit; font-weight:600; cursor:pointer; }
   button:hover { border-color: var(--acc); }
   button:disabled { opacity:.45; cursor:default; }
@@ -49,7 +53,7 @@
   .entries { background:#10141a; border:1px solid var(--edge); border-radius:6px; margin-top:8px; max-height:300px; overflow:auto; }
   .entry { display:flex; align-items:center; gap:8px; padding:6px 10px; border-bottom:1px dashed #222a35; }
   .entry:last-child { border-bottom:none; }
-  .entry .lbl { flex:1 1 auto; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .entry .lbl { min-width:0; flex:1 1 auto; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .entry .src { color:var(--muted); font-size:11px; text-transform:uppercase; letter-spacing:.06em; }
   .entry select { padding:3px 5px; font-size:12px; }
   .entry .tag-good { color: var(--ok); }
@@ -69,15 +73,17 @@
   .drawn b { color:var(--acc); }
 </style>
 </head>
-<body>
+<body class="offline">
 <h1><span class="dot"></span>Fortuna — Wheel of Fate</h1>
 <div class="sub">Fortuna Command → sidecar · needs the sidecar running (<code>npm run sidecar</code>)</div>
-<div id="sidecar-note" class="warn">
-  ⚠ <b>The Fortuna sidecar isn't responding.</b> Streamer.bot is connected, but every button on this
-  page does nothing until the sidecar is running. Launch <code>start-fortuna.bat</code> (or run
-  <code>npm run sidecar</code> in the Fortuna folder), or add the <code>Fortuna Sidecar Start</code>
-  action in Streamer.bot.
+<div class="warn" id="offline-note" role="status"><b>Streamer.bot offline.</b> Retrying the connection.</div>
+<div class="warn" id="sidecar-note" role="status">
+  <b>No reply from the Fortuna sidecar.</b> Check that it is running and connected to this Streamer.bot.
 </div>
+<div class="warn" id="action-note" role="alert" hidden></div>
+<div class="warn" id="request-note" role="status" hidden></div>
+<div id="queue-note" role="status" hidden></div>
+<div id="draft-note" role="status" hidden>Highlighted fields have unsaved edits. Press Escape in a field to revert it.</div>
 
 <fieldset>
   <legend>Spin</legend>
@@ -112,24 +118,26 @@
 
 <fieldset>
   <legend>Viewer drawing (!entry)</legend>
-  <div class="row">
+  <div class="row drawing">
     <div><label for="max-entries">Max entries</label>
-      <input type="number" id="max-entries" min="1" max="200" value="25" style="width:100%"></div>
-    <div><label for="window-sec">Time window (seconds, 0 = none)</label>
-      <input type="number" id="window-sec" min="0" max="3600" value="0" style="width:100%"></div>
-    <button class="primary" id="btn-open">Open entries</button>
-    <button class="danger" id="btn-close">Close</button>
+      <input type="number" id="max-entries" required min="1" max="200" value="25" style="width:100%"></div>
+    <div><label for="window-sec">Seconds (0 = untimed)</label>
+      <input type="number" id="window-sec" required min="0" max="3600" value="0" style="width:100%"></div>
+    <div class="btns">
+      <button class="primary" id="btn-open">Open entries</button>
+      <button class="danger" id="btn-close">Close</button>
+    </div>
   </div>
   <div class="hint" id="entry-hint">Viewers type <b>!entry</b> in chat to get on the wheel (one entry each). The wheel
-    closes itself at the max or when the window runs out, then lights the Spin button.</div>
+    closes at the viewer cap, at 200 total entries or when the window runs out.</div>
 </fieldset>
 
 <fieldset>
   <legend>Settings</legend>
   <div class="row" style="align-items:center">
-    <label class="chk"><input type="checkbox" id="remove-on-draw"> Always remove drawn entries</label>
+    <label class="chk"><input disabled type="checkbox" id="remove-on-draw"> Always remove drawn entries</label>
     <div style="flex:0 0 180px"><label for="chat-tag">Viewer entries count as</label>
-      <select id="chat-tag" style="width:100%">
+      <select disabled id="chat-tag" style="width:100%">
         <option value="good">good 🎉</option>
         <option value="neutral">neutral</option>
         <option value="bad">bad 🌧</option>
@@ -150,52 +158,163 @@
   // innerHTML leaves quotes alone, and entries put esc() output in quoted attributes.
   const esc = (s) => { const d = document.createElement('div'); d.textContent = String(s ?? ''); return d.innerHTML.replace(/"/g, '&quot;').replace(/'/g, '&#39;'); };
 
-  // Sidecar liveness: every command should draw a fortuna:status reply from the
-  // sidecar. If none arrives within the window, the sidecar is down — the
-  // commands are being broadcast into the void. Show a banner instead of
-  // silently swallowing the click.
-  let lastStatusAt = 0;
-  let heartbeatTimer = null;
-  const HEARTBEAT_MS = 3000;
-  function armHeartbeat() {
-    if (heartbeatTimer) clearTimeout(heartbeatTimer);
-    heartbeatTimer = setTimeout(() => {
-      heartbeatTimer = null;
-      if (Date.now() - lastStatusAt > HEARTBEAT_MS - 250) document.body.classList.add('no-sidecar');
-    }, HEARTBEAT_MS);
+  // An edit belongs to this dock and one version of the field. A receipt
+  // from Streamer.bot only says it was queued. Only the sidecar knows the result.
+  const dock = Array.from(crypto.getRandomValues(new Uint32Array(3)), (n) => n.toString(36)).join('-');
+  let sequence = 0;
+  let online = false;
+  let probeTimer;
+  let lastStatus = null;
+  let lastList = null;
+  const pending = new Map();
+  const versions = new Map();
+  const confirmed = new Map();
+  const settings = ['remove-on-draw', 'chat-tag'];
+  const limits = ['max-entries', 'window-sec'];
+  const fields = [...settings, ...limits, 'new-label', 'new-tag'];
+  const notice = (id, message) => {
+    $(id).textContent = message;
+    $(id).hidden = !message;
+  };
+  let warningToken;
+  function warning(message, token) {
+    warningToken = token;
+    notice('request-note', message);
   }
-  function noteSidecarAlive() {
-    lastStatusAt = Date.now();
-    document.body.classList.remove('no-sidecar');
-    if (heartbeatTimer) { clearTimeout(heartbeatTimer); heartbeatTimer = null; }
+  const value = (id) => $(id).type === 'checkbox' ? $(id).checked : $(id).value;
+  const put = (id, v) => {
+    if ($(id).type === 'checkbox') $(id).checked = v;
+    else $(id).value = v;
+  };
+  function mark(id, dirty) {
+    $(id).classList.toggle('dirty', dirty);
+    $('draft-note').hidden = !fields.some((key) => $(key).classList.contains('dirty'));
+  }
+  function edit(id) {
+    versions.set(id, versions.get(id) + 1);
+    mark(id, true);
+  }
+  function remember(id, v) {
+    confirmed.set(id, v);
+    if (!$(id).classList.contains('dirty')) put(id, v);
+  }
+  for (const id of fields) {
+    confirmed.set(id, value(id));
+    versions.set(id, 0);
+    $(id).addEventListener('input', () => edit(id));
+    $(id).addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      versions.set(id, versions.get(id) + 1);
+      mark(id, false);
+      put(id, confirmed.get(id));
+    });
   }
 
-  const send = (command, value) => {
-    if (!window.__FORTUNA_SEND_COMMAND || !window.__FORTUNA_SEND_COMMAND(command, value)) {
-      $('status').innerHTML = '<span class="err">Not connected to Streamer.bot — is its WebSocket Server running (auth off)?</span>';
+  function refreshButtons() {
+    const waiting = (name) => [...pending.values()].some((item) => item.command === name && !item.expired);
+    $('btn-add').disabled = waiting('addEntry');
+    $('btn-open').disabled = waiting('openEntries');
+    $('btn-spin').disabled = waiting('spin') || !!lastStatus?.spinning || lastStatus?.entryCount === 0;
+  }
+  function finish(token) {
+    const item = pending.get(token);
+    if (!item) return;
+    clearTimeout(item.timer);
+    pending.delete(token);
+    refreshButtons();
+    return item;
+  }
+  function uncertain(item) {
+    item.expired = true;
+    warning(item.command + ' is unconfirmed. Check the wheel before trying again.', item.token);
+    refreshButtons();
+    // Accept a late answer for the same version, never replay the command.
+    clearTimeout(item.timer);
+    item.timer = setTimeout(() => finish(item.token), 60000);
+  }
+
+  function send(command, data = {}, ids = []) {
+    if (!online) {
+      warning('Request was not sent. Review the wheel before trying again.');
       return;
     }
-    armHeartbeat(); // expect a status reply from the sidecar; warn if it never comes
-  };
+    const token = dock + '-' + (++sequence);
+    const identified = typeof data === 'object';
+    const body = identified ? JSON.stringify({ ...data, requestId: token }) : data;
+    // A resubmission is a new attempt even if its text has not changed.
+    for (const id of ids) versions.set(id, versions.get(id) + 1);
+    const item = { token, command, identified, versions: new Map(ids.map((id) => [id, versions.get(id)])) };
+    warning('');
+    notice('action-note', '');
+    pending.set(token, item);
+    refreshButtons();
+    item.timer = setTimeout(() => uncertain(item), 3000);
+    if (!window.__FORTUNA_SEND_COMMAND(command, body, token)) {
+      finish(token);
+      warning('Request was not sent. Review the wheel before trying again.');
+    }
+  }
 
-  // One command per click — NOT several. Firing multiple DoActions to the same
-  // Streamer.bot action in a burst makes SB bleed their arguments together
-  // (verified on SB 1.0.4). Batched values ride as JSON; the sidecar unpacks them.
+  function probe() {
+    if (!online) return;
+    clearTimeout(probeTimer);
+    probeTimer = setTimeout(() => {
+      document.body.classList.add('no-sidecar');
+      for (const key of settings) $(key).disabled = true;
+    }, 3000);
+    window.__FORTUNA_SEND_COMMAND('status', '');
+  }
+  window.addEventListener('fortuna:connection', ({ detail }) => {
+    online = detail.online;
+    clearTimeout(probeTimer);
+    document.body.classList.remove('no-sidecar', 'ready');
+    for (const key of settings) $(key).disabled = true;
+    if (!online) {
+      if (pending.size) warning('Connection lost. Changes are unconfirmed. Check the wheel before trying again.');
+      for (const token of pending.keys()) finish(token);
+      return;
+    }
+    notice('queue-note', '');
+    probe();
+  });
+  setInterval(probe, 10000);
 
-  // ── Spin ────────────────────────────────────────────────────────────────────
-  $('btn-spin').onclick = () => {
-    send('spin', JSON.stringify({ removeAfter: $('remove-after').checked }));
-  };
+  window.addEventListener('fortuna:receipt', ({ detail: r }) => {
+    if (r.queueName === 'Default') notice('queue-note', 'Default queue detected. Put Fortuna Command and Push together on a dedicated blocking queue.');
+    const item = pending.get(r.token);
+    if (r.status === 'timeout') {
+      if (item) uncertain(item);
+    } else if (r.status !== 'ok') {
+      if (item) finish(r.token);
+      notice('action-note', r.name + ' was rejected. ' + (r.error || 'Check the action name and compilation.'));
+      if (!item && r.command === 'status') {
+        clearTimeout(probeTimer);
+        document.body.classList.remove('no-sidecar');
+        for (const key of settings) $(key).disabled = true;
+      }
+    } else if (item && !item.identified) {
+      // ID and scope commands on the legacy wire have no result token.
+      finish(r.token);
+    }
+  });
+  window.addEventListener('fortuna:error', ({ detail }) => {
+    clearTimeout(probeTimer);
+    document.body.classList.remove('no-sidecar');
+    notice('action-note', 'Fortuna action failed. ' + (detail?.message || 'Check Save and Compile in Streamer.bot.'));
+  });
+
+  // Use one command per click. The dedicated blocking queue also covers
+  // other docks, chat, redemptions and the sidecar.
+  $('btn-spin').onclick = () => send('spin', { removeAfter: $('remove-after').checked });
   $('btn-remove-drawn').onclick = () => send('removeDrawn');
 
-  // ── Entries ─────────────────────────────────────────────────────────────────
-  const addEntry = () => {
+  function addEntry() {
     const label = $('new-label').value.trim();
-    if (!label) return;
-    send('addEntry', JSON.stringify({ label, tag: $('new-tag').value }));
-    $('new-label').value = '';
+    if (!label || $('btn-add').disabled) return;
+    send('addEntry', { label, tag: $('new-tag').value }, ['new-label', 'new-tag']);
     $('new-label').focus();
-  };
+  }
   $('btn-add').onclick = addEntry;
   $('new-label').addEventListener('keydown', (e) => { if (e.key === 'Enter') addEntry(); });
   $('btn-clear-chat').onclick = () => send('clearEntries', 'chat');
@@ -216,74 +335,92 @@
     for (const row of box.querySelectorAll('.entry')) {
       const id = row.dataset.id;
       row.querySelector('.rm').onclick = () => send('removeEntry', id);
-      row.querySelector('.tag-select').onchange = (e) => send('setTag', JSON.stringify({ id, tag: e.target.value }));
+      row.querySelector('.tag-select').onchange = (e) => send('setTag', { id, tag: e.target.value });
     }
   }
 
-  // ── Viewer drawing ──────────────────────────────────────────────────────────
-  $('btn-open').onclick = () => send('openEntries', JSON.stringify({
-    maxEntries: Number($('max-entries').value) || 25,
-    windowSec: Number($('window-sec').value) || 0,
-  }));
+  $('btn-open').onclick = () => {
+    if (!limits.every((id) => $(id).reportValidity())) return;
+    send('openEntries', { maxEntries: Number(value('max-entries')), windowSec: Number(value('window-sec')) }, limits);
+  };
   $('btn-close').onclick = () => send('closeEntries');
+  $('remove-on-draw').onchange = () => send('setSettings', { removeOnDraw: value('remove-on-draw') }, ['remove-on-draw']);
+  $('chat-tag').onchange = () => send('setSettings', { defaultChatTag: value('chat-tag') }, ['chat-tag']);
 
-  // ── Settings — one batched command per change ───────────────────────────────
-  const sendSettings = () => send('setSettings', JSON.stringify({
-    removeOnDraw: $('remove-on-draw').checked,
-    defaultChatTag: $('chat-tag').value,
-  }));
-  $('remove-on-draw').onchange = sendSettings;
-  $('chat-tag').onchange = sendSettings;
-
-  // Fields the operator is typing in shouldn't be clobbered by status echoes.
-  const dirty = new Set();
-  for (const id of ['new-label', 'max-entries', 'window-sec']) {
-    $(id).addEventListener('focus', () => dirty.add(id));
-    $(id).addEventListener('blur', () => dirty.delete(id));
+  function older(previous, next) {
+    if (!previous) return false;
+    const before = Date.parse(previous.generatedAt);
+    const after = Date.parse(next.generatedAt);
+    if (Number.isFinite(before) && !Number.isFinite(after)) return true;
+    if (Number.isFinite(before) && before !== after) return after < before;
+    return (next.revision ?? 0) < (previous.revision ?? 0);
   }
-  const setIfClean = (id, v) => { if (!dirty.has(id)) $(id).value = v; };
-
-  // fortuna:status rides the command relay as command "__status" (docs/PROTOCOL.md).
-  window.addEventListener('fortuna:command', (e) => {
-    const d = e.detail || {};
-    if (d.command !== '__status') return;
-    noteSidecarAlive();
-    let s; try { s = JSON.parse(d.value); } catch { return; }
-    document.body.classList.toggle('ready', !!s.ready);
-    $('btn-spin').disabled = !!s.spinning || !s.entryCount;
-    if (s.entryMode) {
-      setIfClean('max-entries', s.entryMode.maxEntries ?? 25);
-      setIfClean('window-sec', s.entryMode.windowSec ?? 0);
+  function confirmResult(s) {
+    const r = s.result;
+    const item = pending.get(r?.requestId);
+    if (!item || r.command !== item.command || typeof r.ok !== 'boolean') return;
+    finish(item.token);
+    if (!r.ok) {
+      warning(r.message || 'The sidecar refused ' + item.command + '.');
+      return;
     }
-    if (s.settings) {
-      $('remove-on-draw').checked = !!s.settings.removeOnDraw;
-      $('chat-tag').value = s.settings.defaultChatTag || 'good';
+    if (warningToken === item.token) warning('');
+    for (const [id, version] of item.versions) {
+      if (versions.get(id) !== version) continue;
+      if (id === 'new-label') put(id, '');
+      if (id === 'new-tag') confirmed.set(id, value(id));
+      mark(id, false);
     }
-    if (s.lastSpin) {
-      $('drawn').hidden = false;
-      $('drawn-label').textContent = s.lastSpin.label;
-    } else {
-      $('drawn').hidden = true;
-    }
+  }
+  function valid(s) {
+    const em = s?.entryMode;
+    return s.type === 'fortuna:status' && s.connected === true
+      && Number.isInteger(s.entryCount) && s.entryCount >= 0
+      && Number.isInteger(em?.maxEntries) && em.maxEntries > 0 && em.maxEntries <= 200
+      && Number.isInteger(em?.windowSec) && em.windowSec >= 0 && em.windowSec <= 3600
+      && typeof s.settings?.removeOnDraw === 'boolean' && ['good', 'bad', 'neutral'].includes(s.settings.defaultChatTag);
+  }
+  function showStatus(s) {
     $('status').innerHTML =
       `Entries: <b>${esc(s.entryCount ?? 0)}</b> (${esc(s.chatEntryCount ?? 0)} viewers)` +
       ` · Drawing: <b>${s.entryMode?.open ? 'OPEN' : 'closed'}</b>` +
       (s.entryMode?.open && s.entryMode.secondsLeft != null ? ` · <b>${esc(s.entryMode.secondsLeft)}s</b> left` : '') +
+      (!s.entryMode?.open && s.entryMode?.closedReason ? ` · ${esc(s.entryMode.closedReason)}` : '') +
       ` · Spinning: <b>${s.spinning ? 'YES' : 'no'}</b>` +
       (s.lastError ? `<br><span class="err">${esc(s.lastError)}${s.lastErrorAt ? ` (at ${esc(new Date(s.lastErrorAt).toLocaleString())})` : ''}</span>` : '');
+  }
+  window.addEventListener('fortuna:command', ({ detail: d }) => {
+    if (d?.command !== '__status' || !online) return;
+    let s;
+    try { s = JSON.parse(d.value); } catch { return; }
+    if (!s || typeof s !== 'object') return;
+    if (!valid(s)) {
+      // Partial legacy diagnostics may be shown but cannot enable settings.
+      if (!lastStatus && (s.lastError || s.entryCount != null)) showStatus(s);
+      return;
+    }
+    if (older(lastStatus, s)) return;
+    clearTimeout(probeTimer);
+    document.body.classList.remove('no-sidecar');
+    lastStatus = s;
+    confirmResult(s);
+    for (const key of settings) $(key).disabled = false;
+    remember('max-entries', s.entryMode.maxEntries);
+    remember('window-sec', s.entryMode.windowSec);
+    remember('remove-on-draw', s.settings.removeOnDraw);
+    remember('chat-tag', s.settings.defaultChatTag);
+    document.body.classList.toggle('ready', !!s.ready);
+    $('drawn').hidden = !s.lastSpin;
+    $('drawn-label').textContent = s.lastSpin?.label || '';
+    refreshButtons();
+    showStatus(s);
   });
 
-  // The entry list mirrors the persisted wheel payload.
-  window.addEventListener('fortuna:update', (e) => {
-    const p = e.detail || {};
-    renderEntries(Array.isArray(p.entries) ? p.entries : []);
+  window.addEventListener('fortuna:update', ({ detail: p }) => {
+    if (!Array.isArray(p?.entries) || older(lastList, p)) return;
+    lastList = p;
+    renderEntries(p.entries);
   });
-
-  // Ask the sidecar for a status snapshot once connected (small delay so the
-  // panel-core connect + subscribe settles first), then re-probe periodically so
-  // the liveness banner stays honest if the sidecar dies while the page is open.
-  setTimeout(() => send('status'), 800);
-  setInterval(() => send('status'), 10000);
 })();
 </script>
 </body>

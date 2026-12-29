@@ -160,12 +160,11 @@ drawing and save the current list.
 
 ## Using it
 
-> **Viewer drawings on the current version.** A status refresh can reset the
-> entry cap and remove the timeout before you click **Open entries**. Check
-> the remaining capacity and confirm the drawing status and countdown after
-> opening. Close the drawing if the limits are wrong. See the
-> [remediation plan](docs/REMEDIATION-PLAN.md) for the reproduced cases and
-> Streamer.bot setup checks.
+> **Update the sidecar and dock together.** Restart the updated sidecar,
+> copy `fortuna-shared` and reload the dock. A previous sidecar can apply a
+> request without returning its ID. Check the wheel before repeating any
+> unconfirmed action. See the [remediation plan](docs/REMEDIATION-PLAN.md)
+> for the installation checks.
 
 1. Add entries on the control page (or `setEntries` your own list) and tag them.
 2. **SPIN.** The result card pops with the tag's effect. “Remove it from the
@@ -179,6 +178,20 @@ drawing and save the current list.
    toward the cap. All entries count toward the 200-slice wheel. A drawing
    closes when either limit is reached or time runs out. The Spin button
    pulses when a drawing is ready. You decide when to spin.
+
+The dock highlights unsaved fields. Changes survive focus changes and
+status checks. Press Escape in a field to restore the last confirmed value.
+A submitted command might already have run. Settings unlock after the first
+valid status and each sends only its own change. A drawing with **0** seconds
+is untimed. Check the status and remaining space before inviting viewers.
+
+If the dock reports **offline**, check the Streamer.bot WebSocket connection.
+If an action fails, check its exact name and **Save and Compile**. If no
+sidecar replies, check the running process and its selected endpoint.
+A **Default** queue warning means both actions need a dedicated blocking
+queue. Confirm blocking in Streamer.bot even when the warning is absent.
+The dock keeps an unconfirmed Add draft. Reconnecting never resends a spin
+or an addition.
 
 ## Dev / verification
 
@@ -202,9 +215,9 @@ on loopback and exits with an error if a required port is already in use.
   The mock also exercises queue receipts, overlapping calls, errors and replay
   with two subscribers. Verify real deliveries separately in Streamer.bot.
 - `npm run verify:render` — real-pixel checks in a system Edge/Chrome,
-  including the painted wheel, revealed draw with
-  confetti on the fx layer, control page, and where the pointer stops with the real
-  sidecar running. Writes gitignored PNGs.
+  including wheel paint, effects, landing, two docks, editing across polls,
+  rejected requests, reconnects and timed expiry with the real sidecar.
+  Writes gitignored PNGs.
 - `npm run shots` — regenerates the docs screenshots.
 
 ## Ports
