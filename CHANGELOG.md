@@ -10,6 +10,15 @@ traceability.
 
 ## [Unreleased]
 
+## [1.0.31] — 2026-12-28
+
+### Streamer.bot actions and separate wheels
+
+- Restrict chat to the documented commands, accept mixed case and require an explicit clear scope. Preserve operator-only commands and keep status logs short. Use the same 73 fixtures for the mock and compiled Command.
+- Identify the viewer when a busy or empty wheel refuses a redemption. Ignore reward approval and cancellation updates. Refunds still require the operator.
+- Check the launcher folder, script and dependency before starting. Replace `EDIT_ME` with the installation folder and retain `System.dll`. Update **Fortuna Command** and **Fortuna Sidecar Start** together with **Save and Compile**. Existing matching Push actions can stay.
+- For installations sharing ports, use separate folders and a local `instance-name.txt` beside each config. Check the instance name before any subscription or wheel traffic on every connection.
+
 ## [1.0.28] — 2026-12-28
 
 ### Wheel and label handling
