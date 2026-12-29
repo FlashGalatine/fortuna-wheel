@@ -423,10 +423,39 @@ function buildPayload() {
   };
 }
 
-// fortuna:update rides the "Fortuna Push" action so the C# side persists it for
-// the sync-on-connect replay.
+// A receipt confirms queueing. The broadcast confirms the current snapshot
+// made it through Push. Its stamp also distinguishes same-revision settings.
+let updateAt = null;
+let replayError = '';
+let replayTimer;
+let retryAfter = Infinity;
+
 function pushUpdate(keep = false) {
-  doAction('Fortuna Push', { fortunaPayload: JSON.stringify(buildPayload()) }, keep);
+  const payload = buildPayload();
+  const args = { fortunaPayload: JSON.stringify(payload) };
+  clearTimeout(replayTimer);
+  updateAt = payload.generatedAt;
+  retryAfter = Infinity; // wait until this snapshot actually leaves the queue
+  doAction('Fortuna Push', args, keep, updateAt);
+}
+
+function missedPush(stamp, message) {
+  if (stopping || stamp !== updateAt) return;
+  clearTimeout(replayTimer);
+  const first = !replayError;
+  replayError = message;
+  // Retry a snapshot once, never a command. During a prolonged failure,
+  // subsequent status probes can request a repair at most once per 3 s.
+  if (first) replayTimer = setTimeout(() => pushUpdate(), 1000);
+  pushStatus(true);
+}
+
+function published(payload) {
+  if (payload.generatedAt !== updateAt || payload.revision !== config.revision || !Array.isArray(payload.entries)) return;
+  clearTimeout(replayTimer);
+  if (!replayError) return;
+  replayError = '';
+  pushStatus(true);
 }
 
 // fortuna:status is ephemeral (never persisted) — it rides the "Fortuna Command"
@@ -440,6 +469,8 @@ function pushStatus(keep = false) {
     connected: true,
     generatedAt: generatedAt(),
     revision: config.revision,
+    updateAt,
+    replayPending: !!replayError,
     result,
     entryCount: config.entries.length,
     chatEntryCount: config.entries.filter((e) => e.source === 'chat').length,
@@ -452,13 +483,13 @@ function pushStatus(keep = false) {
         ? Math.max(0, Math.round((Date.parse(em.openedAt) + em.windowSec * 1000 - Date.now()) / 1000))
         : null,
     },
-    ready: entriesReady && !activeSpin, // a drawing closed mid-spin is ready once the spin is over
+    ready: entriesReady && !activeSpin && !replayError, // a drawing closed mid-spin is ready once the spin is over
     spinning: !!activeSpin,
     lastSpin: config.lastSpin ? { label: config.lastSpin.selectedEntry.label, tag: config.lastSpin.selectedEntry.tag } : null,
     settings: { ...config.settings },
     // The standing notes first and the latest failure last, so a time printed after the text sits next
     // to that failure. A failed command or a spin changes lastError and ends neither standing note.
-    lastError: [loadNote, saveNote, lastError].filter(Boolean).join(' · '),
+    lastError: [loadNote, saveNote, replayError, lastError].filter(Boolean).join(' · '),
     lastErrorAt,
   };
   // The reserved pair wins in the C# action, so a Set Argument for `command` inside
@@ -778,7 +809,10 @@ function dispatch(command, value, user, userId) {
       pushStatus();
       return;
     }
-    case 'status': pushStatus(); return;
+    case 'status':
+      if (replayError && Date.now() >= retryAfter) pushUpdate();
+      pushStatus();
+      return;
     default:
       [lastError, lastErrorAt, lastErrorThrew] = noteBefore; // an unknown command doesn't count
       log(`unknown command "${command.slice(0, 120)}" — ignored`);
@@ -825,9 +859,8 @@ function connectSb() {
       if (!(m && m.event && m.event.source === 'General' && m.event.type === 'Custom')) return;
       let d = m.data;
       if (typeof d === 'string') { try { d = JSON.parse(d); } catch { return; } }
-      // Echo-loop guard: this client also hears its own fortuna:update broadcasts.
-      // Consume ONLY the command channel. Its own status arrives there too, as
-      // "__status", and dispatch() drops it.
+      // The only work triggered by our update echo is to finish publication.
+      if (d?.type === 'fortuna:update') { published(d); return; }
       if (!d || typeof d !== 'object' || d.type !== 'fortuna:command') return;
       // The String() calls belong inside the try. The action only relays strings, so a field
       // that throws here marks a bad relay, and running it with that field blank could do
@@ -861,6 +894,7 @@ const pending = [];
 let sending = null;
 
 function discardPending() {
+  clearTimeout(replayTimer);
   pending.length = 0;
   clearTimeout(sending?.timer);
   sending = null;
@@ -871,7 +905,11 @@ function nextAction() {
   const item = pending.shift();
   const id = String(++sbMsgId);
   const timer = setTimeout(() => finishAction({ id, status: 'timeout' }), 800);
-  sending = { id, timer, name: item.name };
+  sending = { id, timer, name: item.name, stamp: item.stamp };
+  if (item.stamp && item.stamp === updateAt && !stopping) {
+    retryAfter = Date.now() + 3000;
+    replayTimer = setTimeout(() => missedPush(item.stamp, 'No broadcast from Fortuna Push. Check the action.'), 3000);
+  }
   try {
     sbWs.send(JSON.stringify({ request: 'DoAction', id, action: { name: item.name }, args: item.args }));
   } catch (err) {
@@ -884,22 +922,22 @@ function nextAction() {
 
 function finishAction(reply) {
   if (!sending || reply.id !== sending.id) return;
-  const { timer, name } = sending;
+  const { timer, name, stamp } = sending;
   clearTimeout(timer);
   sending = null;
   if (reply.status === 'timeout') {
     log(`No receipt for ${name} after 800 ms. Execution unknown.`);
   } else if (reply.status !== 'ok') {
     const message = `Streamer.bot could not run ${name}: ${String(reply.error ?? reply.status).slice(0, 200)}`;
-    noteError(message);
     log(message);
     // A failed status must never recursively send another status.
-    if (name === 'Fortuna Push') pushStatus(true);
+    if (name === 'Fortuna Push') missedPush(stamp, message);
+    else noteError(message);
   }
   nextAction();
 }
 
-function doAction(name, args, keep) {
+function doAction(name, args, keep, stamp) {
   if (sbWs?.readyState !== WebSocket.OPEN) return;
   // Replace only pending snapshots of the same kind. Never move a later
   // snapshot across an outcome, spin start or reveal.
@@ -908,7 +946,7 @@ function doAction(name, args, keep) {
       if (pending[i].name === name) { pending.splice(i, 1); break; }
     }
   }
-  pending.push({ name, args, keep });
+  pending.push({ name, args, keep, stamp });
   nextAction();
 }
 
@@ -996,6 +1034,7 @@ async function main() {
     stopping = true;
     log('shutting down');
     clearTimeout(sbReconnectTimer);
+    clearTimeout(replayTimer);
     clearTimeout(revealTimer);
     clearTimeout(windowTimer);
     clearInterval(leaseTimer);
