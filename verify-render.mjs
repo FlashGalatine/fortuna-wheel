@@ -6,7 +6,7 @@
 // control-render.png (gitignored). Run: npm run verify:render
 // First time: npm ci
 
-import { assertRunning, spawnTracked, startMock, stopChild } from './tools/test-processes.mjs';
+import { assertRunning, mockMessage, spawnTracked, startMock, stopChild } from './tools/test-processes.mjs';
 import { testControls } from './tools/control-checks.mjs';
 import { testWheel } from './tools/wheel-checks.mjs';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -279,6 +279,17 @@ try {
     await control.goto(`${HTTP}/fortuna-shared/control.html?sbport=${WS_PORT}`);
     await control.waitForFunction(() => document.getElementById('status').textContent.includes('Entries:'), null, { timeout: 8000 });
 
+    // Use a synthetic action event. The mapping suite separately checks
+    // the original redemption and approval events in Command and the mock.
+    const reward = (user) => mockMessage(mock, 'events', {
+      events: [{ type: 'fortuna:command', origin: 'reward', command: 'spin', user, value: '' }],
+    });
+    const waitForNote = (text) => control.waitForFunction(
+      (needle) => document.querySelector('#status .err')?.textContent.includes(needle), text, { timeout: 5000 });
+    await spinThrough('', () => reward('Second viewer'));
+    await waitForNote('redeem from Second viewer refused: already spinning');
+    check('control: the busy redemption notice survives the reveal', await control.locator('#status .err').isVisible());
+
     // 'Drawing ready' belongs to a wheel with something on it.
     await send('openEntries', '{"maxEntries":5,"windowSec":0}');
     await send('closeEntries');
@@ -287,11 +298,15 @@ try {
     await send('setEntries', '[]');
     await control.waitForFunction(() => !document.body.classList.contains('ready'), null, { timeout: 5000 }).catch(() => {});
     check('control: Drawing ready goes when the wheel empties', !(await control.locator('.ready-banner').isVisible()));
+    await reward('<b>Viewer</b>');
+    await waitForNote('redeem from <b>Viewer</b> refused: the wheel is empty');
+    check('control: an empty wheel identifies the refused viewer as text',
+      await control.locator('#status .err').isVisible() && await control.locator('#status .err b').count() === 0);
 
     // The error note says when it happened, and clears once someone at the page has acted.
     const note = () => control.locator('#status .err').allTextContents();
     await send('removeEntry', 'no such entry');
-    await control.waitForSelector('#status .err', { timeout: 5000 });
+    await waitForNote('no such entry');
     const shown = (await note()).join('');
     check('control: a failure shows a note and when it happened', shown.includes('no such entry') && /\(at .+\)/.test(shown), shown);
     check('control: the note\'s time includes the date', shown.includes(String(new Date().getFullYear())), shown);

@@ -281,6 +281,7 @@ function queueAction(ws, m) {
   else run();
 }
 
+const wheelCommands = ['openEntries', 'closeEntries', 'spin', 'addEntry', 'removeEntry', 'removeDrawn', 'status', 'clearEntries'];
 function dispatch(name, args) {
   if (name === 'Fortuna Push') {
     const payload = String(args.fortunaPayload ?? '').trim();
@@ -294,39 +295,46 @@ function dispatch(name, args) {
     args = { ...args, ...setArgs };
     let command = String(args.command ?? '').trim();
     let value = args.value == null ? '' : String(args.value);
+    let origin = 'operator';
     // Mirror fortuna-command.cs's mapping so verify covers these paths. Fortuna's
     // own traffic repeats its command in reserved args a Set Argument can't touch.
     if (String(args.fortunaCommand ?? '').trim()) {
       command = String(args.fortunaCommand).trim();
       value = args.fortunaValue == null ? '' : String(args.fortunaValue);
     } else if (String(args.commandId ?? '').trim()) {
-      // Chat Command triggers set their own `command` ("!entry") + commandId.
-      // Command Cooldown sets the same two, but a cooldown must not run the command.
-      const chatCmd = String(args.__source ?? '') === 'CommandCooldown' ? '' : command.replace(/^!+/, '').toLowerCase();
+      if (args.__source === 'CommandCooldown') return;
+      origin = 'chat';
+      const chatCmd = command.replace(/^!+/, '').toLowerCase();
       if (chatCmd === 'wheel') {
         const raw = String(args.rawInput ?? '').trim();
-        const sp = raw.indexOf(' ');
-        command = sp < 0 ? raw : raw.slice(0, sp);
-        value = sp < 0 ? '' : raw.slice(sp + 1).trim();
+        const name = raw.split(/\s/, 1)[0].toLowerCase();
+        command = wheelCommands.find((c) => c.toLowerCase() === name);
+        if (!command) return;
+        value = raw.slice(name.length).trim();
+        if (command === 'clearEntries') {
+          value = value.toLowerCase();
+          if (!['all', 'chat', 'streamer'].includes(value)) return;
+        }
       } else {
+        if (!['entry', 'spin', 'status'].includes(chatCmd)) return;
         command = chatCmd;
         value = '';
       }
-      // "__" commands are Fortuna's own: chat can't send them.
-      if (command.startsWith('__')) command = '';
-    } else if (!command && String(args.redemptionId ?? '').trim()) {
-      // A Reward Redemption trigger attached directly: a redeem spins, unless
-      // Reward Redemption Updated is reporting an approval or rejection.
-      const source = String(args.__source ?? '');
+    }
+    const reward = !!String(args.redemptionId ?? '').trim();
+    if (!command && reward) {
+      command = 'spin';
+      value = ''; // A direct redemption carries no operator-provided options.
+    }
+    if (command.toLowerCase() === 'spin' && (reward || args.__source === 'TwitchRewardRedemptionUpdated')) {
       const status = String(args.rewardStatus ?? '').trim().toLowerCase();
-      const updated = source === 'TwitchRewardRedemptionUpdated'
-        || (source !== 'TwitchRewardRedemption' && (status === 'fulfilled' || status === 'canceled'));
-      command = updated ? '' : 'spin';
-      value = '';
+      if (args.__source === 'TwitchRewardRedemptionUpdated' ||
+        (args.__source !== 'TwitchRewardRedemption' && ['fulfilled', 'canceled'].includes(status))) return;
+      origin = 'reward';
     }
     if (command) {
       stats.commandCount++;
-      const out = { type: 'fortuna:command', command, value };
+      const out = { type: 'fortuna:command', command, value, origin };
       // The real action relays the chat trigger's user args when present.
       if (String(args.user ?? '').trim()) out.user = String(args.user);
       if (String(args.userId ?? '').trim()) out.userId = String(args.userId);

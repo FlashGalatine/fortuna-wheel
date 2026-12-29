@@ -2,7 +2,7 @@
 // together with the .NET Framework's csc (C# 5), so the action must stay C# 5.
 //
 // Reads a JSON array of argument objects on stdin, runs Execute() once per row, and
-// prints [{ "returned": bool, "broadcasts": [string] }]. CPH below stubs only the
+// prints the return value, broadcasts and logs for each call. CPH stubs only the
 // members the action calls, so this proves the action's logic and syntax, NOT how
 // real Streamer.bot behaves.
 
@@ -20,6 +20,8 @@ public static class CPH
 {
     public static Dictionary<string, object> Args;
     public static List<string> Broadcasts;
+    public static List<string> Info;
+    public static List<string> Warnings;
     private static readonly Dictionary<string, object> Globals = new Dictionary<string, object>();
 
     public static void SetGlobalVar<T>(string name, T value, bool persisted)
@@ -52,8 +54,8 @@ public static class CPH
         return true;
     }
 
-    public static void LogInfo(string s) { }
-    public static void LogWarn(string s) { }
+    public static void LogInfo(string s) { Info.Add(s); }
+    public static void LogWarn(string s) { Warnings.Add(s); }
     public static void WebsocketBroadcastJson(string s) { Broadcasts.Add(s); }
 }
 
@@ -75,9 +77,16 @@ public static class Harness
             if (args.TryGetValue("commandId", out o) && o is string && Guid.TryParse((string)o, out id)) args["commandId"] = id;
 
             CPH.Args = args;
+#if LAUNCHER_PREFLIGHT
+            // Only the filesystem check. No call to the process launcher.
+            results.Add(new { problem = CPHInline.CheckBundle((string)args["folder"]) });
+#else
             CPH.Broadcasts = new List<string>();
+            CPH.Info = new List<string>();
+            CPH.Warnings = new List<string>();
             bool returned = new CPHInline().Execute();
-            results.Add(new { returned = returned, broadcasts = CPH.Broadcasts });
+            results.Add(new { returned = returned, broadcasts = CPH.Broadcasts, info = CPH.Info, warnings = CPH.Warnings });
+#endif
         }
 
         byte[] output = utf8.GetBytes(json.Serialize(results));

@@ -79,6 +79,41 @@ export async function testDelivery(mock, url, guard, check) {
       && spin[1].args.fortunaValue === spin[1].args.value && spin[1].args.command === '__status');
     await wait(120);
 
+    const chat = { origin: 'chat' };
+    const legacy = { user: 'viewer' };
+    const original = [{ label: 'One' }, { label: 'Viewer', source: 'chat', user: 'Viewer' }];
+    for (const [name, value, source] of [
+      ['clearEntries', '', chat], ['CLEARENTRIES', ' ', legacy], ['clearEntries', '', { userId: '123' }],
+      ['setEntries', [], legacy], ['setSettings', { removeOnDraw: true }, chat], ['setTag', { label: 'One', tag: 'bad' }, chat],
+    ]) {
+      await step(command('setEntries', original));
+      const [changed, info] = await step(command(name, value, source));
+      check('policy: refuse ' + name + ' from ' + JSON.stringify(source),
+        !changed && info?.entryCount === 2 && !!info.lastError && !info.settings.removeOnDraw);
+    }
+    const [scoped] = await step(command('cLeArEnTrIeS', ' cHaT ', chat));
+    check('policy: explicit chat scope leaves manual entries', scoped?.entries.length === 1 && scoped.entries[0].label === 'One');
+    const [cleared] = await step(command('clearEntries', '', { origin: 'operator', user: 'host' }));
+    check('policy: operator clear with viewer context retains the blank default', cleared?.entries.length === 0);
+    const [extra, empty] = await step(command('spin', '', { origin: 'reward', user: 'viewer' }));
+    check('policy: empty reward names the viewer without starting a spin',
+      !extra && !empty?.spinning && empty?.lastError === 'redeem from viewer refused: the wheel is empty');
+    const [, problem] = await step({ ...command('removeEntry'), value: { toString: 1 } });
+    const [, retry] = await step(command('spin', '', { origin: 'reward', userId: 'u2' }));
+    const [, polled] = await step(command('status'));
+    check('policy: keep the failed command and a refused reward visible together',
+      /a command failed/.test(problem?.lastError) && retry?.lastError.includes(problem.lastError)
+      && retry.lastError.includes('redeem from u2 refused: the wheel is empty') && polled?.lastError === retry.lastError);
+    const [add, result] = await step(command('ADDENTRY', { label: 'Mixed Case', requestId: 'mixed' }));
+    check('policy: normalize operator commands before matching request IDs',
+      !result?.lastError && add?.entries[0]?.label === 'Mixed Case' && result?.result?.command === 'addEntry' && result.result.requestId === 'mixed');
+    const [, chatResult] = await step(command('STATUS', { requestId: 'do-not-confirm' }, chat));
+    check('policy: chat without a user cannot confirm an operator request', !!chatResult && !chatResult.result);
+    const [, unknown] = await step(command('noSuchCommand'));
+    check('policy: an unknown command reports a status', /unknown command.*noSuchCommand/i.test(unknown?.lastError));
+    const [, poll] = await step(command('status', 'status-payload-must-stay-private'));
+    check('policy: status logs omit the argument', !!poll && !output.includes('status-payload-must-stay-private'));
+
     await step(command('setEntries', [{ label: 'Kept', source: 'chat', user: 'Kept', userId: 'v1' }]));
     const [retained, cap] = await step(command('openEntries', { maxEntries: 1, windowSec: 10, requestId: 'cap-A' }));
     check('capacity: retained viewer at the cap refuses the opening and preserves the list',

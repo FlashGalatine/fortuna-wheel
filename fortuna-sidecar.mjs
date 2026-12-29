@@ -7,14 +7,14 @@
 //             pre-serialized `fortunaPayload` (docs/PROTOCOL.md); the C# action
 //             persists it to the `fortuna.payload` global and broadcasts it.
 //             After a state change or a failed command → a fortuna:status
-//             snapshot for the control page. An unknown command and an ignored
-//             "entry" send none. Status is ephemeral and must not clobber the
+//             snapshot for the control page. An ignored "entry" sends none.
+//             Status is ephemeral and must not clobber the
 //             persisted update payload, so it rides the "Fortuna Command" relay
 //             as the reserved command "__status" (value = status JSON); the
 //             control page unwraps it and the sidecar ignores its own echo. No
 //             third SB action needed.
 //   inbound   subscribes to General.Custom and consumes
-//             { type:'fortuna:command', command, value, user?, userId? }
+//             { type:'fortuna:command', command, value, origin?, user?, userId? }
 //             broadcasts emitted by the control page, chat triggers and reward
 //             redemptions via the "Fortuna Command" action.
 //
@@ -87,6 +87,7 @@ let entriesReady = false; // viewer drawing closed with entries on the wheel —
 let lastError = ''; // the latest failure, kept until an operator command comes in (dispatch)
 let lastErrorAt = null;
 let lastErrorThrew = false; // a thrown error may be the only record of it, so a refusal can't replace it
+let rewardNotice = ''; // a refused redeem still needs attention when an exception is pinned
 
 let saveDirty = false; // the config changed since the last save started
 let saveLoop = null; // the running save loop, if any; there is only ever one
@@ -389,7 +390,7 @@ async function writeConfigFile(text) {
   }
 }
 
-// Chat can send any JSON through "!wheel <command> <JSON>", and String() and Number()
+// Chat options and operator requests can include JSON. String() and Number()
 // throw on an object like {"toString":1} or an array holding one. So only a primitive
 // converts, and anything else reads as absent.
 function textOf(v) {
@@ -471,7 +472,7 @@ function pushStatus(keep = false) {
     settings: { ...config.settings },
     // The standing notes first and the latest failure last, so a time printed after the text sits next
     // to that failure. A failed command or a spin changes lastError and ends neither standing note.
-    lastError: [loadNote, saveNote, lastError].filter(Boolean).join(' · '),
+    lastError: [loadNote, saveNote, rewardNotice, lastError].filter(Boolean).join(' · '),
     lastErrorAt,
   };
   // The reserved pair wins in the C# action, so a Set Argument for `command` inside
@@ -630,9 +631,14 @@ function closeEntryWindow(reason) {
 
 // ── Spin engine ───────────────────────────────────────────────────────────────
 
-function spin(opts) {
-  if (activeSpin) { fail('spin: already spinning'); return; }
-  if (config.entries.length < 1) { fail('spin: the wheel is empty'); return; }
+function spin(opts, redeemer) {
+  if (activeSpin || !config.entries.length) {
+    const reason = activeSpin ? 'already spinning' : 'the wheel is empty';
+    const message = redeemer ? `redeem from ${redeemer} refused: ${reason}` : `spin: ${reason}`;
+    if (redeemer && lastErrorThrew) rewardNotice = message;
+    fail(message);
+    return;
+  }
   if (config.entryMode.open) stopDrawing('spin'); // this wheel is set; one opened mid-spin feeds the next
 
   const n = config.entries.length;
@@ -689,30 +695,45 @@ function removeEntryById(id) {
 
 // ── Command dispatch (inbound half of the bus) ────────────────────────────────
 
-// Every other command an operator can send clears the error note, so a new one counts by default.
-const NOT_OPERATOR_COMMANDS = ['entry', 'status'];
+// Use the sidecar spelling for both dispatch and dock results. A previous
+// action paste may pass the moderator's original capitalization.
+const CHAT_COMMANDS = new Set(['entry', 'openEntries', 'closeEntries', 'spin', 'addEntry', 'removeEntry', 'removeDrawn', 'status', 'clearEntries']);
+const COMMANDS = new Map([...CHAT_COMMANDS, 'setEntries', 'setTag', 'setSettings', '__status']
+  .map((name) => [name.toLowerCase(), name]));
 
 // A token inside the existing value survives both current and older action
 // pastes. The result is ephemeral. Neither Push replay nor a queue receipt
 // can confirm that the dock's edit was applied.
 const IDENTIFIED = new Set(['addEntry', 'setTag', 'openEntries', 'closeEntries', 'spin', 'removeDrawn', 'setSettings', 'status']);
-function commandResult(command, value, user) {
-  if (user || !IDENTIFIED.has(command)) return null;
+function commandResult(command, value, origin) {
+  if (origin !== 'operator' || !IDENTIFIED.has(command)) return null;
   const id = parseJson(value)?.requestId;
   return typeof id === 'string' && /^[a-zA-Z0-9_-]{1,96}$/.test(id)
     ? { requestId: id, command, ok: true } : null;
 }
 
-function dispatch(command, value, user, userId) {
+function dispatch(name, value, user, userId, origin) {
+  const command = COMMANDS.get(name.trim().toLowerCase());
   if (command === '__status') return; // our own status relay echoing back
-  log(`command: ${command.slice(0, 120)}${value ? ' ' + value.slice(0, 120) : ''}${user ? ` (from ${user.slice(0, 60)})` : ''}`);
-  // Keep failures visible in the dock. Chat can't clear the note, only the next
-  // operator command with no user behind it. No user just means it didn't come from chat: a
-  // control page click, but also a timed action, which nobody may be watching. If the command
-  // fails, it sets a new note. Chat, redeems and the page's own status probes don't count
-  // (docs/PROTOCOL.md).
-  const noteBefore = [lastError, lastErrorAt, lastErrorThrew];
-  if (!user && !NOT_OPERATOR_COMMANDS.includes(command)) { lastError = ''; lastErrorAt = null; lastErrorThrew = false; }
+  if (!command) return fail(`unknown command "${name.slice(0, 120)}"`);
+  if (command === 'status') log('command: status');
+  else log(`command: ${command}${value ? ' ' + value.slice(0, 120) : ''}${user ? ` (from ${user.slice(0, 60)})` : ''}`.slice(0, 200));
+
+  if (origin === 'chat') {
+    if (!CHAT_COMMANDS.has(command)) return fail(`${command}: unavailable in chat`);
+    if (command === 'clearEntries' && !value.trim()) return fail('clearEntries: specify all|chat|streamer in chat');
+  } else if (origin === 'reward') {
+    if (command !== 'spin') return fail('reward: expected spin');
+  } else if (origin !== 'operator') {
+    return fail('unknown command origin');
+  }
+
+  result = commandResult(command, value, origin);
+  // Keep the last failure through viewer traffic, redeems and polling.
+  if (origin === 'operator' && command !== 'entry' && command !== 'status') {
+    lastError = ''; lastErrorAt = null; lastErrorThrew = false;
+    rewardNotice = '';
+  }
   switch (command) {
     case 'addEntry': {
       // JSON {label, tag} from the control page, or plain chat text
@@ -768,7 +789,11 @@ function dispatch(command, value, user, userId) {
     case 'openEntries': openEntryWindow(parseJson(value)); return;
     case 'closeEntries': closeEntryWindow('manual'); return;
     case 'entry': chatEntry(user, userId); return;
-    case 'spin': spin(parseJson(value)); return;
+    case 'spin': {
+      const redeemer = origin === 'reward' ? (user.trim() || userId.trim() || 'unknown viewer').slice(0, 60) : null;
+      spin(parseJson(value), redeemer);
+      return;
+    }
     case 'removeDrawn': {
       if (!config.lastSpin) { fail('removeDrawn: nothing has been drawn'); return; }
       if (!removeEntryById(config.lastSpin.selectedEntry.id)) { fail('removeDrawn: drawn entry is already gone'); return; }
@@ -792,9 +817,6 @@ function dispatch(command, value, user, userId) {
       return;
     }
     case 'status': pushStatus(); return;
-    default:
-      [lastError, lastErrorAt, lastErrorThrew] = noteBefore; // an unknown command doesn't count
-      log(`unknown command "${command.slice(0, 120)}" — ignored`);
   }
 }
 
@@ -850,8 +872,11 @@ function connectSb() {
         const command = String(d.command ?? '');
         const value = String(d.value ?? '');
         const user = d.user == null ? '' : String(d.user);
-        result = commandResult(command, value, user);
-        dispatch(command, value, user, d.userId == null ? '' : String(d.userId));
+        const userId = d.userId == null ? '' : String(d.userId);
+        // Previous actions omit origin. Treat either viewer field as chat
+        // so that older moderator calls cannot clear an unscoped list.
+        const origin = d.origin ?? (user || userId ? 'chat' : 'operator');
+        dispatch(command, value, user, userId, origin);
       } catch (err) {
         noteThrow('a command', err);
       } finally {

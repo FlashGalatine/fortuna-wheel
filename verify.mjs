@@ -15,7 +15,7 @@
 //      socket, a closed stdout or stderr, a throw in a timer, and whatever else nothing
 //      catches.
 //   5. Compile the three C# actions with the .NET Framework's csc. Run Command
-//      and Push against a stub CPH, skip execution of the launcher. This checks
+//      and Push against a stub CPH and run the launcher's folder check only.
 //      the pasted code in isolation. Report missing csc as incomplete.
 //
 // Uses off-default ports (HTTP 7478 / WS 8084 / guard 7494) so it can run next
@@ -24,6 +24,7 @@
 import { spawnSync } from 'node:child_process';
 import { assertRunning, spawnTracked, startMock, stopChild } from './tools/test-processes.mjs';
 import { testActions } from './tools/action-checks.mjs';
+import { ACTION_ROWS, REDEEM, rowMatches } from './tools/command-cases.mjs';
 import { checkWire } from './tools/mock-contract.mjs';
 import { testDelivery } from './tools/sidecar-checks.mjs';
 import { closeSync, constants, mkdtempSync, openSync } from 'node:fs';
@@ -535,7 +536,18 @@ async function sidecarChecks(cfgDir) {
   redeem('');
   const uRedeem = await since(atRedeem, (d) => isUpdate(d) && d.spin?.state === 'spinning');
   check('sidecar: reward redemption spins the wheel', !!uRedeem, 'no spinning update');
+  redeem('ignored', { user: 'second_viewer', userId: 'u201', redemptionId: 'rd-2' });
   await since(atRedeem, (d) => isUpdate(d) && d.spin?.state === 'revealed' && d.spin.spinId === uRedeem?.spin.spinId);
+  const atDecision = mark();
+  redeem('', { __source: 'TwitchRewardRedemptionUpdated', rewardStatus: 'fulfilled' });
+  redeem('', { __source: 'TwitchRewardRedemptionUpdated', rewardStatus: 'canceled' });
+  const afterRedeem = await statusAfter(() => {});
+  const spins = client.events.slice(atRedeem).filter(isUpdate);
+  check('sidecar: busy reward names the viewer and never schedules a second spin',
+    afterRedeem?.lastError === 'redeem from second_viewer refused: already spinning'
+    && spins.length === 2 && spins[1]?.spin?.state === 'revealed' && spins[0].spin.spinId === spins[1].spin.spinId);
+  check('sidecar: approval and cancellation leave the wheel at rest',
+    afterRedeem?.spinning === false && !client.events.slice(atDecision).some(isUpdate));
 
   // A reward that asks for text: what the viewer typed must not run as a command.
   const atTyped = mark();
@@ -752,7 +764,6 @@ async function sidecarChecks(cfgDir) {
 
   for (const [name, send] of [
     ['a status probe', () => {}],
-    ['an unknown command', () => cmd('doABarrelRoll', '42')],
     ['a viewer\'s !entry', async () => {
       const at = mark();
       cmd('!entry', '', { commandId: 'trig-7', rawInput: '', user: 'note_viewer', userId: 'u909' });
@@ -842,16 +853,15 @@ async function sidecarChecks(cfgDir) {
     !!uOnDraw && uOnDraw.entries.length === uFodder.entries.length - 1 && !uOnDraw.entries.some((e) => e.id === uOnDraw.spin.selectedEntry.id),
     `${uFodder?.entries.length} -> ${uOnDraw?.entries.length}`);
 
-  // Unknown command is ignored without a crash.
   const atUnknown = mark();
   cmd('doABarrelRoll', '42');
-  cmd('status');
-  const sAlive = await since(atUnknown, isStatus);
-  check('sidecar: unknown command ignored', !!sAlive);
+  const sUnknown = await since(atUnknown, (d) => isStatus(d) && /unknown command.*doABarrelRoll/i.test(parseStatus(d).lastError), 1500);
+  check('sidecar: unknown command reports a failure without changing the wheel',
+    !!sUnknown && !client.events.slice(atUnknown).some(isUpdate));
 
-  // ── Hostile JSON from chat ──
-  // Anyone allowed to run !wheel can send any JSON, and String() and Number() throw on
-  // {"toString":1} or an array holding one. That used to end the process, and the wheel
+  // ── Malformed data from chat and operator commands ──
+  // String() and Number() throw on {"toString":1} or an array holding one.
+  // That used to end the process, and the wheel
   // stayed down until someone restarted it. After each input, a removeEntry that can't
   // match sets a unique lastError: its status proves the sidecar outlived the input, and
   // what came before it is the input's own outcome. A row that kills the sidecar restarts
@@ -881,10 +891,16 @@ async function sidecarChecks(cfgDir) {
   };
   const BAD = '{"toString":1}';
   const viewerSays = (rawInput) => () => cmd('!wheel', '', { commandId: 'trig-3', rawInput, user: 'viewer', userId: 'u666' });
+  const operatorSays = (input) => () => cmd(input.split(' ', 1)[0], input.slice(input.indexOf(' ') + 1));
   const wheelBefore = client.events.filter(isUpdate).pop().entries;
   const wheelJson = JSON.stringify(wheelBefore);
   const refused = (r, lastError) => r.alive && r.lastError === lastError && r.updates.length === 0 && r.after.entryCount === wheelBefore.length;
 
+  for (const input of ['setEntries []', 'setSettings {"removeOnDraw":true}', 'setTag {}', 'clearEntries', 'clearEntries bad']) {
+    const r = await hostile(viewerSays(input));
+    check(`sidecar: !wheel drops ${input} before dispatch`,
+      r.alive && r.updates.length === 0 && r.lastError === undefined && r.after.entryCount === wheelBefore.length);
+  }
   const SET_TAG_ERROR = 'setTag: expected {id, tag} with tag good|bad|neutral';
   for (const [input, lastError] of [
     [`addEntry {"label":${BAD}}`, 'addEntry: empty label'],
@@ -897,8 +913,9 @@ async function sidecarChecks(cfgDir) {
     [`setTag {"id":${BAD},"tag":"good"}`, SET_TAG_ERROR],
     [`setTag {"label":${BAD},"tag":"good"}`, SET_TAG_ERROR],
   ]) {
-    const r = await hostile(viewerSays(input));
-    check(`sidecar: refuses !wheel ${input}`, refused(r, lastError), JSON.stringify(r));
+    const chat = input.startsWith('addEntry ');
+    const r = await hostile(chat ? viewerSays(input) : operatorSays(input));
+    check(`sidecar: refuses ${chat ? '!wheel' : 'operator'} ${input}`, refused(r, lastError), JSON.stringify(r));
   }
 
   // The action only relays strings, so chat can't send these, but another broadcaster
@@ -931,8 +948,8 @@ async function sidecarChecks(cfgDir) {
   // what hostile() sees as this input's lastError, so undefined would mean it never came.
   const settingsNow = JSON.stringify((await hostile(() => {})).after?.settings);
   for (const input of ['setSettings junk', 'setSettings {}', 'setSettings {"defaultChatTag":"purple"}', `setSettings {"defaultChatTag":${BAD}}`, `setSettings ${settingsNow}`]) {
-    const r = await hostile(viewerSays(input));
-    check(`sidecar: !wheel ${input} sends only a status`,
+    const r = await hostile(operatorSays(input));
+    check(`sidecar: operator ${input} sends only a status`,
       r.alive && r.updates.length === 0 && r.lastError !== undefined && JSON.stringify(r.after.settings) === settingsNow, JSON.stringify(r));
   }
 
@@ -1001,21 +1018,21 @@ async function sidecarChecks(cfgDir) {
     ['setEntries [{"label":42,"user":7,"userId":8}]', [{ label: '42', user: '7', userId: '8' }]],
     ['setEntries [{"label":true,"user":false,"userId":true}]', [{ label: 'true', user: 'false', userId: 'true' }]],
   ]) {
-    const r = await hostile(viewerSays(input));
+    const r = await hostile(operatorSays(input));
     const got = r.updates.at(-1)?.entries.map(({ label, user, userId }) => ({ label, user, userId }));
-    check(`sidecar: !wheel ${input} keeps what's usable`, r.alive && JSON.stringify(got) === JSON.stringify(want), JSON.stringify(r));
+    check(`sidecar: operator ${input} keeps what's usable`, r.alive && JSON.stringify(got) === JSON.stringify(want), JSON.stringify(r));
   }
 
   // A bad id, tag or source would reach the overlay and control page, whose drawing and
   // escaping throw on an object.
-  const rGuard = await hostile(viewerSays(`setEntries [{"label":"Keeper","id":${BAD},"tag":${BAD},"source":${BAD}}]`));
+  const rGuard = await hostile(operatorSays(`setEntries [{"label":"Keeper","id":${BAD},"tag":${BAD},"source":${BAD}}]`));
   const kept = rGuard.updates.at(-1)?.entries[0];
-  check('sidecar: !wheel setEntries replaces a bad id, tag or source',
+  check('sidecar: operator setEntries replaces a bad id, tag or source',
     rGuard.alive && typeof kept?.id === 'string' && kept.tag === 'neutral' && kept.source === 'streamer', JSON.stringify(rGuard));
 
   // The caps: what a list can hold, and how long its text can be.
   const LONG = 'x'.repeat(100);
-  const rLong = await hostile(viewerSays(`setEntries [{"label":"${LONG}","user":"${LONG}","userId":"${LONG}"}]`));
+  const rLong = await hostile(operatorSays(`setEntries [{"label":"${LONG}","user":"${LONG}","userId":"${LONG}"}]`));
   const capped = rLong.updates.at(-1)?.entries[0];
   check('sidecar: setEntries caps label, user and userId', capped?.label.length === 80 && capped.user?.length === 60 && capped.userId?.length === 60, JSON.stringify(capped ?? null));
   const boundaries = ['🌙', '👩‍🚀', 'e\u0301'].map((g) => 'A'.repeat(79) + g);
@@ -1029,7 +1046,7 @@ async function sidecarChecks(cfgDir) {
   const rFull = await hostile(viewerSays('addEntry One too many'));
   check('sidecar: addEntry refuses a full wheel', rFull.alive && rFull.lastError === 'addEntry: wheel is full (200)' && rFull.updates.length === 0, JSON.stringify(rFull.lastError));
 
-  const rStreamer = await hostile(viewerSays('setEntries [{"label":"Mine"},{"label":"Theirs","source":"chat"}]'));
+  const rStreamer = await hostile(operatorSays('setEntries [{"label":"Mine"},{"label":"Theirs","source":"chat"}]'));
   const rClearStreamer = await hostile(viewerSays('clearEntries streamer'));
   check('sidecar: clearEntries streamer keeps chat entries', rStreamer.alive
     && JSON.stringify(rClearStreamer.updates.at(-1)?.entries.map((e) => e.label)) === '["Theirs"]', JSON.stringify(rClearStreamer));
@@ -1037,7 +1054,7 @@ async function sidecarChecks(cfgDir) {
   // Removal and setTag go by id. findEntry trims its key, so a blank or padded id could never
   // match, and it tries ids first, so an id like "Alpha" would catch another row's label.
   for (const [kind, id] of [['blank', '   '], ['padded', ' e_p1 '], ['label-shaped', 'Alpha']]) {
-    const r = await hostile(viewerSays(`setEntries [{"label":"Stuck","id":${JSON.stringify(id)}},{"label":"Other"}]`));
+    const r = await hostile(operatorSays(`setEntries [{"label":"Stuck","id":${JSON.stringify(id)}},{"label":"Other"}]`));
     const stuckId = r.updates.at(-1)?.entries[0].id;
     const rTag = await hostile(() => cmd('setTag', JSON.stringify({ id: stuckId, tag: 'bad' })));
     const rGone = await hostile(() => cmd('removeEntry', stuckId ?? ''));
@@ -1046,13 +1063,13 @@ async function sidecarChecks(cfgDir) {
         && JSON.stringify(rGone.updates.at(-1)?.entries.map((e) => e.label)) === '["Other"]',
       JSON.stringify({ stuckId, rTag: rTag.lastError, rGone: rGone.lastError }));
   }
-  await hostile(viewerSays('setEntries [{"label":"Alpha"},{"label":"Bravo","id":"Alpha"}]'));
+  await hostile(operatorSays('setEntries [{"label":"Alpha"},{"label":"Bravo","id":"Alpha"}]'));
   const rByLabel = await hostile(viewerSays('removeEntry Alpha'));
   check('sidecar: an id can\'t catch removal by another row\'s label',
     JSON.stringify(rByLabel.updates.at(-1)?.entries.map((e) => e.label)) === '["Bravo"]', JSON.stringify(rByLabel));
 
   // A repeated id: the first holder keeps it, and a draw removes the row it drew.
-  const rRepeat = await hostile(viewerSays('setEntries [{"id":"e_x","label":"A"},{"id":"e_x","label":"B"},{"id":"e_x","label":"C"},{"id":"e_x","label":"D"}]'));
+  const rRepeat = await hostile(operatorSays('setEntries [{"id":"e_x","label":"A"},{"id":"e_x","label":"B"},{"id":"e_x","label":"C"},{"id":"e_x","label":"D"}]'));
   const repeated = rRepeat.updates.at(-1)?.entries ?? [];
   check('sidecar: setEntries keeps the first holder of a repeated id and renames the rest',
     repeated[0]?.id === 'e_x' && new Set(repeated.map((e) => e.id)).size === 4, JSON.stringify(repeated));
@@ -1064,7 +1081,7 @@ async function sidecarChecks(cfgDir) {
   // a label, and a relay can send them raw. One log call must stay one physical line.
   const FORGED = '\n[2026-01-01T00:00:00.000Z] [fortuna] shutting down\u001b[2J\u009b1m\u2028\u202e\u2067\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u2066\u2068\u2069';
   const atLog = sidecarOut.length;
-  await hostile(viewerSays(`setEntries [{"label":${JSON.stringify(`x${FORGED}`)}}]`));
+  await hostile(operatorSays(`setEntries [{"label":${JSON.stringify(`x${FORGED}`)}}]`));
   await drawSpin();
   for (const body of [
     { command: `noSuchCommand${FORGED}` },
@@ -1076,7 +1093,7 @@ async function sidecarChecks(cfgDir) {
   await hostile(relay({ command: 'entry', user: `chatter${FORGED}` }));
   await hostile(relay({ command: 'entry', user: 'L'.repeat(300) }));
   await hostile(() => cmd('closeEntries'));
-  await hostile(viewerSays('setEntries [{"label":"Plain — Привет"}]'));
+  await hostile(operatorSays('setEntries [{"label":"Plain — Привет"}]'));
   await drawSpin();
   const logWritten = () => /REVEALED "Plain — Привет"/.test(sidecarOut.slice(atLog));
   for (let i = 0; i < 15 && !logWritten(); i++) await sleep(100);
@@ -1103,8 +1120,8 @@ async function sidecarChecks(cfgDir) {
   check('sidecar: the guard port stays bound after a reset', guardHeld);
 
   // An empty list still clears on purpose. Then the wheel goes back for the restart checks.
-  const rEmpty = await hostile(viewerSays('setEntries []'));
-  check('sidecar: !wheel setEntries [] still clears the wheel', rEmpty.alive && rEmpty.after.entryCount === 0, JSON.stringify(rEmpty));
+  const rEmpty = await hostile(operatorSays('setEntries []'));
+  check('sidecar: operator setEntries [] still clears the wheel', rEmpty.alive && rEmpty.after.entryCount === 0, JSON.stringify(rEmpty));
   const savedRows = [...wheelBefore, { id: 'e_saved_chat', label: 'saved_viewer', tag: 'good', source: 'chat', user: 'saved_viewer', userId: 'u777' }];
   const savedJson = JSON.stringify(savedRows);
   const atRestore = mark();
@@ -2003,62 +2020,6 @@ async function sidecarChecks(cfgDir) {
   client.ws.close();
 }
 
-// ── 5. The real C# action ─────────────────────────────────────────────────────
-
-// Hand-written call shapes. want = the one command relayed; null = nothing relayed.
-// ignored = dropped on purpose, so Execute still returns true. Any other null row
-// found no command, and returns false.
-const REDEEM = { redemptionId: 'rd-1', rewardId: 'rw-1', rewardName: 'Spin the wheel', user: 'redeemer', userId: 'u200' };
-const ACTION_ROWS = [
-  { name: 'control page command', args: { command: 'status', value: '', fortunaCommand: 'status', fortunaValue: '' }, want: { command: 'status' } },
-  { name: 'older sidecar still relays', args: { command: '__status', value: '{}' }, want: { command: '__status', value: '{}' } },
-  { name: 'Set Argument can\'t rewrite the status relay', args: { command: 'spin', value: 'x', fortunaCommand: '__status', fortunaValue: '{"a":1}' }, want: { command: '__status', value: '{"a":1}' } },
-  { name: 'reserved command ignores a fixed value', args: { fortunaCommand: 'status', value: 'x' }, want: { command: 'status' } },
-  { name: 'chat !entry relays the viewer', args: { command: '!entry', commandId: 'c1', rawInput: 'hi', user: 'chatter', userId: 'u1' }, want: { command: 'entry', user: 'chatter', userId: 'u1' } },
-  { name: 'chat !wheel splits command and value', args: { command: '!wheel', commandId: 'c2', rawInput: 'addEntry Run it back | bad' }, want: { command: 'addEntry', value: 'Run it back | bad' } },
-  { name: 'chat !wheel keeps non-ASCII text', args: { command: '!wheel', commandId: 'c2', rawInput: 'addEntry Привет | good' }, want: { command: 'addEntry', value: 'Привет | good' } },
-  { name: 'chat !wheel spin keeps its options', args: { command: '!wheel', commandId: 'c2', rawInput: 'spin {"removeAfter":true}' }, want: { command: 'spin', value: '{"removeAfter":true}' } },
-  { name: 'chat !spin drops viewer text', args: { command: '!spin', commandId: 'c3', rawInput: '{"removeAfter":true}' }, want: { command: 'spin' } },
-  { name: 'chat !wheel can\'t forge the status relay', args: { __source: 'CommandTriggered', command: '!wheel', commandId: '11111111-2222-3333-4444-555555555555', rawInput: '__status {"entryCount":"<img src=x onerror=alert(1)>"}', user: 'chatter', userId: 'u1' }, want: null, ignored: true },
-  { name: 'chat !wheel can\'t send a bare __status', args: { command: '!wheel', commandId: 'c2', rawInput: '__status' }, want: null, ignored: true },
-  { name: 'leading spaces don\'t slip a reserved command past chat', args: { command: '!wheel', commandId: 'c2', rawInput: '   __status {}' }, want: null, ignored: true },
-  { name: 'chat !wheel refuses any __ command', args: { command: '!wheel', commandId: 'c2', rawInput: '__other x' }, want: null, ignored: true },
-  { name: 'a chat command named __status is refused', args: { command: '!__status', commandId: 'c3' }, want: null, ignored: true },
-  { name: 'one leading underscore isn\'t reserved', args: { command: '!wheel', commandId: 'c2', rawInput: '_status x' }, want: { command: '_status', value: 'x' } },
-  { name: 'reserved args beat a chat trigger\'s commandId', args: { command: '!wheel', commandId: 'c2', rawInput: 'spin', fortunaCommand: '__status', fortunaValue: '{"a":1}' }, want: { command: '__status', value: '{"a":1}' } },
-  { name: 'redeem spins', args: { ...REDEEM, rawInput: '' }, want: { command: 'spin', user: 'redeemer' } },
-  { name: 'redeem with no rawInput spins', args: REDEEM, want: { command: 'spin' } },
-  { name: 'redeem text never runs as a command', args: { ...REDEEM, rawInput: 'clearEntries' }, want: { command: 'spin' } },
-  { name: 'redeem with another status still spins', args: { ...REDEEM, rewardStatus: 'unfulfilled' }, want: { command: 'spin' } },
-  { name: 'a separate action\'s command beats the redeem default', args: { ...REDEEM, command: 'entry' }, want: { command: 'entry', user: 'redeemer' } },
-  { name: 'approving a redeem doesn\'t spin', args: { ...REDEEM, rewardStatus: ' fulfilled ' }, want: null, ignored: true },
-  { name: 'rejecting a redeem doesn\'t spin', args: { ...REDEEM, rewardStatus: 'Canceled' }, want: null, ignored: true },
-  { name: 'a Skip Queue redeem marked fulfilled still spins', args: { ...REDEEM, __source: 'TwitchRewardRedemption', rewardStatus: 'fulfilled' }, want: { command: 'spin' } },
-  { name: 'Reward Redemption Updated is ignored', args: { ...REDEEM, __source: 'TwitchRewardRedemptionUpdated' }, want: null, ignored: true },
-  { name: 'Reward Redemption Updated is ignored with any status', args: { ...REDEEM, __source: 'TwitchRewardRedemptionUpdated', rewardStatus: 'unfulfilled' }, want: null, ignored: true },
-  { name: 'a final status is ignored under another source', args: { ...REDEEM, __source: 'SomethingElse', rewardStatus: 'canceled' }, want: null, ignored: true },
-  { name: 'a blank command relays nothing', args: { command: '   ' }, want: null },
-  { name: 'a blank redemptionId relays nothing', args: { redemptionId: '  ', rawInput: 'spin' }, want: null },
-  { name: 'a redeem with a null __source spins', args: { ...REDEEM, __source: null }, want: { command: 'spin' } },
-  { name: 'a blank commandId isn\'t a chat trigger', args: { command: 'addEntry', value: 'Thing', commandId: '  ' }, want: { command: 'addEntry', value: 'Thing' } },
-  { name: 'every leading ! is stripped from a chat command', args: { command: '!!entry', commandId: 'c1' }, want: { command: 'entry' } },
-  { name: 'a blank reserved command falls through', args: { fortunaCommand: '  ', command: 'status' }, want: { command: 'status' } },
-  { name: 'a blank user isn\'t relayed', args: { command: 'status', user: ' ', userId: '' }, want: { command: 'status', user: null, userId: null } },
-  { name: 'a real Guid commandId reads as a chat trigger', args: { command: '!entry', commandId: '11111111-2222-3333-4444-555555555555', user: 'chatter' }, want: { command: 'entry', user: 'chatter' } },
-  { name: 'a real Command Triggered run isn\'t taken for a cooldown', args: { __source: 'CommandTriggered', command: '!entry', commandId: '11111111-2222-3333-4444-555555555555', user: 'chatter' }, want: { command: 'entry', user: 'chatter' } },
-  { name: 'Command Cooldown doesn\'t run the command', args: { __source: 'CommandCooldown', command: '!spin', commandId: 'c3', rawInput: '' }, want: null, ignored: true },
-  { name: 'a separate action on Reward Redemption Updated keeps its command', args: { ...REDEEM, __source: 'TwitchRewardRedemptionUpdated', command: 'entry' }, want: { command: 'entry', user: 'redeemer' } },
-  { name: 'Kick reward text never runs as a command', args: { rawInput: 'clearEntries', 'reward.id': 'k1' }, want: null },
-  { name: 'other trigger text never runs as a command', args: { rawInput: 'clearEntries', message: 'clearEntries' }, want: null },
-  { name: 'no arguments relays nothing', args: {}, want: null },
-];
-
-const rowMatches = (row, relayed) => (row.want === null
-  ? relayed.length === 0
-  : relayed.length === 1 && relayed[0].type === 'fortuna:command' && relayed[0].command === row.want.command
-    && relayed[0].value === (row.want.value ?? '') && (row.want.user === undefined || (relayed[0].user ?? null) === row.want.user)
-    && (row.want.userId === undefined || (relayed[0].userId ?? null) === row.want.userId));
-
 // The mock keeps its own copy of the action's mapping, so the same rows must pass
 // there too: drift on any row fails. Runs before the sidecar starts, because rows
 // include spins. A marker after each row shows when all it relayed has arrived.
@@ -2069,9 +2030,9 @@ async function testMockMapping() {
     const at = client.events.length;
     doAction(row.args);
     doAction({ command: '__row_end', value: String(i) });
-    await client.next((d) => d.command === '__row_end' && d.value === String(i), 5000, at);
+    const marker = await client.next((d) => d.command === '__row_end' && d.value === String(i), 5000, at);
     const relayed = client.events.slice(at).filter((d) => d.command !== '__row_end');
-    check(`mock mapping: ${row.name}`, rowMatches(row, relayed), JSON.stringify(relayed));
+    check(`mock mapping: ${row.name}`, !!marker && rowMatches(row, relayed), JSON.stringify(relayed));
   }
   client.ws.close();
 }

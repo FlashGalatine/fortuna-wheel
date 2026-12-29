@@ -1,7 +1,7 @@
-// Compile each paste separately (all three define CPHInline). The launcher is
-// syntax-checked only. Never start an installed sidecar from a test.
+// Compile each paste separately (all three define CPHInline). The launcher
+// tests call only its folder check. Never execute its process-starting code.
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
@@ -24,26 +24,44 @@ const pushRows = [
 export function testActions(commandRows, rowMatches, check, skip) {
   const csc = process.env.WINDIR ? resolve(process.env.WINDIR, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe') : '';
   const command = [...commandRows, exception];
+  const bundles = [
+    ['missing', /folder/i],
+    ['empty', /fortuna-sidecar\.mjs/],
+    ['script', /node_modules.*ws/],
+    ['partial', /node_modules.*ws/],
+    ['complete', null],
+  ];
   if (!csc || !existsSync(csc)) {
-    skip(command.length + pushRows.length + 5, 'no .NET Framework csc.exe');
+    skip(command.length + pushRows.length + bundles.length + 6, 'no .NET Framework csc.exe');
     return;
   }
   const dir = mkdtempSync(resolve(tmpdir(), 'fortuna-verify-cs-'));
   try {
     compile('command', command);
     compile('push', pushRows);
-    compile('sidecar-start');
+    compile('sidecar-start', bundles.map(([name, problem]) => {
+      const folder = resolve(dir, name);
+      if (name !== 'missing') mkdirSync(folder);
+      if (!['missing', 'empty'].includes(name)) writeFileSync(resolve(folder, 'fortuna-sidecar.mjs'), '');
+      if (name === 'partial' || name === 'complete') mkdirSync(resolve(folder, 'node_modules/ws'), { recursive: true });
+      if (name === 'complete') {
+        writeFileSync(resolve(folder, 'node_modules/ws/package.json'), '{}');
+        writeFileSync(resolve(folder, 'node_modules/ws/index.js'), '');
+      }
+      return { name, args: { folder }, problem };
+    }));
   } finally {
     try { rmSync(dir, { recursive: true, force: true }); } catch { /* AV can hold the exe briefly */ }
   }
 
   function compile(name, rows) {
-    const out = resolve(dir, name + (rows ? '.exe' : '.dll'));
+    const launcher = name === 'sidecar-start';
+    const out = resolve(dir, name + '.exe');
     const build = spawnSync(csc, ['-nologo', '-r:System.dll', '-r:System.Web.Extensions.dll',
-      rows ? '-target:exe' : '-target:library', '-out:' + out, fileURLToPath(new URL('action-harness.cs', import.meta.url)),
+      '-target:exe', ...(launcher ? ['-define:LAUNCHER_PREFLIGHT'] : []),
+      '-out:' + out, fileURLToPath(new URL('action-harness.cs', import.meta.url)),
       fileURLToPath(new URL('../actions/fortuna-' + name + '.cs', import.meta.url))], { encoding: 'utf-8', timeout: 60000 });
     check(name + ': compiles as C# 5', build.status === 0, build.stdout || build.error?.message);
-    if (!rows) return;
     if (build.status !== 0) return skip(rows.length + 1, name + ' did not compile');
     const run = spawnSync(out, [], { input: JSON.stringify(rows.map((r) => r.args)), encoding: 'utf-8', timeout: 20000 });
     if (run.error && run.error.code !== 'ETIMEDOUT') return skip(rows.length + 1, run.error.message);
@@ -52,7 +70,11 @@ export function testActions(commandRows, rowMatches, check, skip) {
     check(name + ': harness ran every row', results?.length === rows.length, run.error?.message || run.stderr || run.stdout);
     if (results?.length !== rows.length) return skip(rows.length, 'incomplete ' + name + ' run');
     rows.forEach((row, i) => {
-      const { broadcasts, returned } = results[i];
+      if (launcher) {
+        const { problem } = results[i];
+        return check('launcher: ' + row.name + ' bundle', row.problem ? row.problem.test(problem) : problem === null, problem);
+      }
+      const { broadcasts, returned, info, warnings } = results[i];
       const values = broadcasts.map((b) => JSON.parse(b));
       const [first] = values;
       let ok;
@@ -65,6 +87,14 @@ export function testActions(commandRows, rowMatches, check, skip) {
         ok = returned && broadcasts.length === 1 && broadcasts[0] === row.payload;
       } else {
         ok = rowMatches(row, values) && returned === (row.want !== null || row.ignored === true);
+      }
+      if (name === 'command') {
+        const status = /^(__)?status$/i.test(row.want?.command);
+        const refused = row.args.commandId && row.want === null && row.args.__source !== 'CommandCooldown';
+        ok &&= [...info, ...warnings].every((line) => line.length <= 200 && !/[\r\n\uD800-\uDFFF]/u.test(line));
+        if (status) ok &&= info.length === 1 && info[0] === '[Fortuna Command] ' + row.want.command.toLowerCase();
+        if (refused) ok &&= warnings.length === 1 && info.length === 0;
+        if (row.want && !status) ok &&= info.length === 1 && info[0].includes(row.want.command);
       }
       check(name + ': ' + row.name, ok, JSON.stringify(results[i]));
     });

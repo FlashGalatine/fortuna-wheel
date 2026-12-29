@@ -81,51 +81,64 @@ queue. Check the result on your installation with a practice
 drawing, two distinct entries, a repeat entry and a refresh during the spin.
 Confirm two viewers and one matching winner in the dock and overlay.
 
-Optional: `Fortuna Sidecar Start`
-([actions/fortuna-sidecar-start.cs](actions/fortuna-sidecar-start.cs), needs a
-System.dll reference — instructions in the file header) so SB launches the
-sidecar automatically.
+The optional [Fortuna Sidecar Start](actions/fortuna-sidecar-start.cs)
+action starts the sidecar in the background. Replace `EDIT_ME` with the
+absolute path to this installation's folder. Keep the `System.dll`
+reference and click **Save and Compile**. The launcher checks the folder,
+`fortuna-sidecar.mjs` and the installed `node_modules/ws`. Check the dock
+after launch to confirm the sidecar actually connected.
 
 ### 3. Chat and channel point triggers (optional)
 
-Add these triggers straight onto the `Fortuna Command` action — no Set Argument
-sub-actions needed (the action detects them itself):
+Attach the commands you need directly to **Fortuna Command**. Configure
+permissions in Streamer.bot before enabling them.
 
-- **Command** `!entry` — viewers join an open drawing; `user`/`userId` are
-  relayed automatically (one entry per viewer).
-- **Command** `!wheel <cmd> [value…]` — mod controls: `!wheel openEntries`,
-  `!wheel closeEntries`, `!wheel addEntry Run it back | bad`, `!wheel spin`.
-  Restrict this trigger to moderators in SB: by default, anyone in chat can run a
-  command, and this one can wipe the wheel.
-- **Twitch → Channel Reward → Reward Redemption** — pick your reward; every
-  redeem spins the wheel. Anything the viewer types is ignored. Use this trigger,
-  not *Reward Redemption Updated*, which fires when you approve or reject a redeem.
-  Attached here, Fortuna ignores it; a separate action that sets its own `command`
-  still runs on every approve and reject. Test with a real redeem, because
-  Streamer.bot's Test Trigger may not set the arguments Fortuna looks for. On
-  Streamer.bot 1.0.7, Test Trigger on *Reward Redemption Updated* with no reward
-  picked crashed Streamer.bot itself, so avoid it.
+- **`!entry`** is open to viewers during a drawing. Extra text is ignored.
+- **`!wheel`** is for moderators only. It accepts `openEntries`, `closeEntries`,
+  `spin`, `addEntry`, `removeEntry`, `removeDrawn` and `status` in any letter
+  case. Try `!wheel addEntry Run it back | bad` or `!wheel SPIN`.
+- Clearing from chat requires **`!wheel clearEntries chat`**, **`!wheel
+  clearEntries streamer`** or **`!wheel clearEntries all`**. A missing or
+  unknown scope leaves the wheel unchanged. Keep `setEntries`, `setTag` and
+  `setSettings` on the operator controls. Check the action log for refusals.
+
+For an optional spin reward, choose **Twitch → Channel Reward → Reward
+Redemption** and select the **specific reward** for the wheel. Check the
+Criteria column. **Any** can match unrelated rewards. Leave the trigger off
+if you have no dedicated reward. Viewer text is ignored. Leave **Reward
+Redemption Updated** disconnected. Approving or rejecting a request must
+never start another spin.
+
+**Set a cooldown of at least 15 seconds** and keep requests in the Twitch
+request queue. A spin takes 5–8 seconds plus the reveal. A busy or empty
+wheel immediately refuses a redemption and shows the viewer and reason in
+the dock. It never retries or refunds automatically. Check the result and
+reject a refused request in the queue to return points.
+
+Test only with an approved redemption on the selected reward. **Test Trigger**
+may omit required arguments. On Streamer.bot 1.0.7, testing **Reward Redemption
+Updated** without a selected reward crashed the application.
 
 Kick rewards aren't detected yet, so attached here they do nothing. Use a separate
 action, as described below.
 
-**Updating an existing install:**
+**Updating an existing installation**
 
-1. Get the new files (`git pull`, or extract the new ZIP over your folder).
-2. Stop the sidecar by closing its window. If `Fortuna Sidecar Start` launched it,
-   end its `node.exe` in Task Manager: it has no window, and a new copy exits
-   without replacing a running one.
-3. Paste the current `fortuna-command.cs` into the action and click *Save and Compile*.
-   *Compile* alone only tests the code and doesn't save it.
-4. If you added a *Set Argument* for `command` or `value` inside `Fortuna Command`,
-   delete it and use a separate action, as described below. Updating doesn't remove it.
-5. Start the sidecar again, reload the control page and any OBS docks, and refresh
-   the wheel's browser source.
-
-**Set a cooldown of at least 10 seconds on a spin reward** (in its Twitch
-settings). A spin takes up to about 8 seconds, and a redeem is refused while the
-wheel is spinning or empty, but the viewer still loses the points. A redeem also
-closes an open viewer drawing when the spin starts.
+1. Back up the actions, queue assignments, triggers, folder path, references
+   and `config.json` if present. Stop this installation's sidecar. Use Ctrl+C
+   in its window or identify the exact hidden process before ending it.
+2. Update the files together. Keep the local wheel data and launcher path.
+3. Paste the new `fortuna-command.cs`. If using the launcher, paste
+   `fortuna-sidecar-start.cs` too, restoring the local `BUNDLE` and
+   `System.dll` reference. Choose **Save and Compile** for each. **Compile**
+   alone does not save the code. Verify the existing **Fortuna Push** against
+   the supplied source and test replay. A matching Push needs no update.
+4. Recheck the blocking queue, moderator restriction, reward selection and
+   any custom commands. Move fixed `command` or `value` arguments out of
+   **Fortuna Command** into separate actions.
+5. Start just the intended sidecar, reload the dock and refresh the OBS
+   browser source. Confirm the correct list and test removal, a scoped
+   clear and a single draw off stream.
 
 **A reward that should do something else, or a Stream Deck button,** gets its own
 action: *Set Argument* `command` (and `value` if needed), then *Run Action*
@@ -217,11 +230,12 @@ on loopback and exits with an error if a required port is already in use.
   panel-core against the mock (subscribe case, sync replay, serialized queue),
   HTTP maps, the mock's copy of the action's mapping, a real sidecar E2E (entry CRUD,
   `!entry` dedupe/limits, spin lifecycle, list changes during a spin, channel point
-  redeems, the Drawing ready flag and error note, hostile chat JSON, restart
+  redeems, the Drawing ready flag and error note, malformed chat and operator data, restart
   persistence, config saves under a burst, a kill, a stalled write and a held
   file, starts on a config that's damaged, can't be read or has no entries list, a bad
   saved config, crashes chat can't reach), and both Command and Push against a
-  stub `CPH`. The launcher is compiled only. Full coverage needs Windows and
+  stub `CPH`. Launcher tests call only the folder check with temporary
+  folders. Full coverage needs Windows and
   the .NET Framework's `csc.exe`. An **INCOMPLETE** result lists skipped checks.
   The mock also exercises queue receipts, overlapping calls, errors and replay
   with two subscribers. Verify real deliveries separately in Streamer.bot.
