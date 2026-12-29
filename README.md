@@ -85,7 +85,9 @@ The optional [Fortuna Sidecar Start](actions/fortuna-sidecar-start.cs)
 action starts the sidecar in the background. Replace `EDIT_ME` with the
 absolute path to this installation's folder. Keep the `System.dll`
 reference and click **Save and Compile**. The launcher checks the folder,
-`fortuna-sidecar.mjs` and the installed `node_modules/ws`. Check the dock
+`fortuna-sidecar.mjs` and the installed `node_modules/ws`. It gives Node
+five seconds to import the dependency in that folder before starting the
+sidecar. If the import fails, run `npm ci --omit=dev` there. Check the dock
 after launch to confirm the sidecar actually connected.
 
 ### 3. Chat and channel point triggers (optional)
@@ -242,8 +244,8 @@ on loopback and exits with an error if a required port is already in use.
   persistence, config saves under a burst, a kill, a stalled write and a held
   file, starts on a config that's damaged, can't be read or has no entries list, a bad
   saved config, crashes chat can't reach), and both Command and Push against a
-  stub `CPH`. Launcher tests call only the folder check with temporary
-  folders. Full coverage needs Windows and
+  stub `CPH`. Launcher tests run the preflight against temporary copies of
+  the installed package, including the Node import. They never start a sidecar. Full coverage needs Windows and
   the .NET Framework's `csc.exe`. An **INCOMPLETE** result lists skipped checks.
   The mock also exercises queue receipts, overlapping calls, errors and replay
   with two subscribers. Verify real deliveries separately in Streamer.bot.

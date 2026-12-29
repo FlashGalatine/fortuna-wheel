@@ -78,7 +78,7 @@ public static class Harness
 
             CPH.Args = args;
 #if LAUNCHER_PREFLIGHT
-            // Only the filesystem check. No call to the process launcher.
+            // Only the bundle and bounded Node import check. Never start a sidecar.
             results.Add(new { problem = CPHInline.CheckBundle((string)args["folder"]) });
 #else
             CPH.Broadcasts = new List<string>();

@@ -1,7 +1,7 @@
 // Compile each paste separately (all three define CPHInline). The launcher
-// tests call only its folder check. Never execute its process-starting code.
+// tests run its bundle and Node import checks. They never launch the sidecar.
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
@@ -29,6 +29,8 @@ export function testActions(commandRows, rowMatches, check, skip) {
     ['empty', /fortuna-sidecar\.mjs/],
     ['script', /node_modules.*ws/],
     ['partial', /node_modules.*ws/],
+    ['missing ESM wrapper', /node_modules.*ws.*npm ci --omit=dev/i],
+    ['missing imported module', /node_modules.*ws.*npm ci --omit=dev/i],
     ['complete', null],
   ];
   if (!csc || !existsSync(csc)) {
@@ -43,10 +45,14 @@ export function testActions(commandRows, rowMatches, check, skip) {
       const folder = resolve(dir, name);
       if (name !== 'missing') mkdirSync(folder);
       if (!['missing', 'empty'].includes(name)) writeFileSync(resolve(folder, 'fortuna-sidecar.mjs'), '');
-      if (name === 'partial' || name === 'complete') mkdirSync(resolve(folder, 'node_modules/ws'), { recursive: true });
-      if (name === 'complete') {
-        writeFileSync(resolve(folder, 'node_modules/ws/package.json'), '{}');
-        writeFileSync(resolve(folder, 'node_modules/ws/index.js'), '');
+      const ws = resolve(folder, 'node_modules/ws');
+      if (name === 'partial') mkdirSync(ws, { recursive: true });
+      if (name === 'complete' || name.startsWith('missing ')) {
+        const omit = name === 'missing ESM wrapper' ? 'wrapper.mjs'
+          : name === 'missing imported module' ? 'websocket.js' : null;
+        // Use the locked package so a passing fixture really imports in Node.
+        cpSync(fileURLToPath(new URL('../node_modules/ws', import.meta.url)), ws,
+          { recursive: true, filter: (file) => !omit || !file.endsWith(omit) });
       }
       return { name, args: { folder }, problem };
     }));
