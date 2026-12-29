@@ -90,12 +90,29 @@ reload the dock, refresh the browser source and check the current result
 before issuing another command. A lost reveal never justifies an automatic
 second spin. See [spin timing](PROTOCOL.md#spin-determinism).
 
+## Recover a missing wheel update
+
+If Spin is unavailable or the dock reports a failed **Fortuna Push**, pause
+the drawing. Check that Push is enabled and compiled and shares a blocking
+queue with **Fortuna Command**. The sidecar retries the current snapshot
+once. Leave the dock connected for the next status check so it can request
+another update if needed. No Add or Spin is repeated.
+
+Wait for the warning to clear. Confirm the names, tags, count and most
+recent winner before continuing. Reloading a dock alone can fetch the same
+old list. If the warning persists, close entries, let the draw and any save
+finish, [back up the wheel](#before-you-change-anything) and restart only
+its sidecar. Reload the dock and refresh the OBS source.
+
 ## Read the dock
 
 | Symptom | What to check |
 | --- | --- |
 | **Streamer.bot offline** | Check the WebSocket endpoint and current bot. The page retries the connection. |
 | **No reply from the Fortuna sidecar** | The socket opened but a status probe went unanswered. Check the launcher folder, dependency, guard port, instance name and log. A replayed list alone does not confirm startup. |
+| **Waiting for the current wheel** | Check [Push and replay](#recover-a-missing-wheel-update). Spin waits for the current list and status to agree. |
+| Highlighted tag | The change is unconfirmed. A refusal restores the last confirmed tag. Check the row after a timeout or reconnect. |
+| Open entries disabled | Wait for a valid status and check the limits. If the sidecar stays silent, check the launcher and the connection. |
 | **Default queue detected** | Put Command and Push together on one dedicated blocking queue. A custom name alone does not tell the dock whether Blocking is enabled. |
 | Action rejected or **Fortuna action failed** | Check the exact action name, enabled state, references, **Save and Compile**, and the action log. A broadcast error may belong to a different client. |
 | **Unconfirmed** | Verify the actual list or winner first. A receipt means Streamer.bot queued a call. A timeout can leave the outcome unknown. Reconnecting will not retry the command. |

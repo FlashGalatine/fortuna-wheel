@@ -13,6 +13,13 @@ traceability.
 
 ## [Unreleased]
 
+### Pre-merge corrections
+
+- Confirm the latest Push broadcast and retry a missed snapshot without repeating a command. Keep the error visible until publication succeeds.
+- Wait for synchronized limits before opening. Hold Spin until the displayed entries agree with status. Restore rejected tags, handle dated resets and settle late results without rolling back newer edits.
+- Prevent the example theme from showing a dismissed winner. Give the screenshot generator and render checks the same renewable drawing fixture.
+- Check the installed WebSocket module with a bounded import before hidden startup. Update the launcher paste along with the sidecar, both browser folders and the dock.
+
 ## [1.0.34] — 2026-12-28
 
 ### Installation and recovery
@@ -376,6 +383,6 @@ Initial release — Wheel of Fate randomizer overlay for Streamer.bot.
 
 Verified offline: `verify` 49/49, `verify:render` 11/11.
 
-[Unreleased]: https://github.com/FlashGalatine/fortuna-wheel/compare/c0ff3a2...main
+[Unreleased]: https://github.com/FlashGalatine/fortuna-wheel/compare/v1.0.34...main
 [1.0.12]: https://github.com/FlashGalatine/fortuna-wheel/compare/bd40cf7...c0ff3a2
 [1.0.6]: https://github.com/FlashGalatine/fortuna-wheel/compare/7b030f7...bd40cf7

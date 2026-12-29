@@ -8,6 +8,18 @@ The 18 November review covered this same commit. Of its 16 findings, 15 were act
 
 **Handoff · 28 December 2026.** The sprint branches address all 18 active findings. FOR-14 remains open for shared authentication. The operator accepted synthetic chat and reward tests for both installations. See [Sprint 7](#sprint-7--verify-installation-and-handoff) for the installation results and [Operating Fortuna](OPERATIONS.md) for switching and recovery.
 
+**Pre-merge follow-up.** The installation results below cover the tagged
+builds through 1.0.34. With the eight review fixes, the Sprint 5 branch
+passed **551/551 standard checks and 138/138 browser checks** on Windows.
+An isolated drawing kept its 50-person, 60-second limits. A rejected Push
+blocked Spin until all three eligible names were visible. The saved draw
+agreed with the recovered list. We also checked the three generated
+screenshots and compiled the launcher against incomplete dependency copies.
+
+These corrections still need deployment. Refresh the optional launcher
+alongside the sidecar, shared browser files and overlay. Keep the local
+folder and profile selector for each wheel. See the [upgrade steps](../README.md#updating-an-existing-installation).
+
 The findings and inventory below describe the audit baseline. Dated notes in each sprint record later work.
 
 ## What the review reproduced
@@ -144,7 +156,7 @@ The installations share a port and an instance ID. Each now has a separate folde
 
 **28 December 2026 · FOR-13, FOR-15, FOR-16 and FOR-19 verified.** A clean Windows copy with only the runtime dependency passed **14/14 practice checks**. A manual label and a chat entry with the same text coexisted. Repeating the viewer did not add a slice. The dock, wheel and example theme agreed on one winner. Replay preserved the effect, clearing the result stopped it and a restart restored the list and previous draw with entries closed. Restoring a saved config also recovered its settings and revision.
 
-The clean install also exposed [a high-severity advisory for ws](https://github.com/advisories/GHSA-37g9-w4hg-h9qr) in the previous lockfile. We raised the dependency to 8.23.4 and verified the updated lockfile with `npm ci` and `npm audit`. The audit returned zero known vulnerabilities. Update dependencies in each folder and restart the sidecar. The 1.0.31 action sources still match.
+The clean install also exposed [a high-severity advisory for ws](https://github.com/advisories/GHSA-37g9-w4hg-h9qr) in the previous lockfile. We raised the dependency to 8.23.4 and verified the updated lockfile with `npm ci` and `npm audit`. The audit returned zero known vulnerabilities. Update dependencies in each folder and restart the sidecar. At that deployment the 1.0.31 action sources still matched. The follow-up changes the optional launcher.
 
 | Check | Installation A | Installation B |
 | --- | --- | --- |

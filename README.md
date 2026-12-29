@@ -144,13 +144,13 @@ Updated** without a selected reward crashed the application.
 Kick rewards aren't detected yet, so attached here they do nothing. Use a separate
 action, as described below.
 
-**Updating an existing installation**
+### Updating an existing installation
 
 The current lockfile includes `ws` 8.23.4, which addresses
 [GHSA-37g9-w4hg-h9qr](https://github.com/advisories/GHSA-37g9-w4hg-h9qr).
 The batch file only installs missing dependencies. Update each installation
-explicitly and restart its sidecar. If you already installed the 1.0.31
-actions, verify them in step 3 and keep the matching copies.
+explicitly and restart its sidecar. The post-1.0.34 changes include a new
+launcher preflight. Keep matching Command and Push actions.
 
 1. Close entries and wait for the reveal and any outstanding save. Back up
    the [files and Streamer.bot state](docs/OPERATIONS.md#before-you-change-anything).
@@ -159,8 +159,9 @@ actions, verify them in step 3 and keep the matching copies.
 2. Update the files together and run `npm ci --omit=dev`. Verify the locked
    version with `npm ls ws --depth=0`. Keep local wheel data,
    `instance-name.txt` if used, and the correct launcher path.
-3. For older actions, paste `fortuna-command.cs`. If using the launcher, paste
-   `fortuna-sidecar-start.cs` too, restoring the local `BUNDLE` and
+3. Update an older Command with `fortuna-command.cs`. If using the launcher,
+   paste the new `fortuna-sidecar-start.cs` even if you installed 1.0.34.
+   Restore the local `BUNDLE` and
    `System.dll` reference. Choose **Save and Compile** for each. **Compile**
    alone does not save the code. Verify the existing **Fortuna Push** against
    the supplied source and test replay. A matching Push needs no update.
@@ -251,11 +252,16 @@ The overlay waits up to a minute after landing for an official result, then
 returns to the current list without announcing a winner. Check the dock and
 any pending redemption before deciding whether to spin again.
 
-The dock highlights unsaved fields. Changes survive focus changes and
-status checks. Press Escape in a field to restore the last confirmed value.
-A submitted command might already have run. Settings unlock after the first
-valid status and each sends only its own change. A drawing with **0** seconds
-is untimed. Check the status and remaining space before inviting viewers.
+Open entries and settings unlock after the first valid status on each
+connection. A drawing with **0** seconds is untimed. Check the limits and
+remaining space before inviting viewers. Spin waits for current entries,
+matching status and confirmed tags. If the list remains out of sync,
+[check Fortuna Push](docs/OPERATIONS.md#recover-a-missing-wheel-update).
+
+The dock highlights unsaved fields. Edits survive focus changes and
+polls. Escape restores the confirmed value in a draft field. A rejected
+row tag reverts to the last confirmed value. After a timeout or disconnect,
+check the list before retrying. The submitted command may have run.
 
 If the dock reports **offline**, check the Streamer.bot WebSocket connection.
 If an action fails, check its exact name and **Save and Compile**. If no
@@ -286,8 +292,9 @@ on loopback and exits with an error if a required port is already in use.
   file, starts on a config that's damaged, can't be read or has no entries list, a bad
   saved config, crashes chat can't reach), and both Command and Push against a
   stub `CPH`. Launcher tests run the preflight against temporary copies of
-  the installed package, including the Node import. They never start a sidecar. Full coverage needs Windows and
-  the .NET Framework's `csc.exe`. An **INCOMPLETE** result lists skipped checks.
+  the installed package, including the Node import. They never start a
+  sidecar. Full coverage needs Windows and the .NET Framework's `csc.exe`.
+  An **INCOMPLETE** result lists skipped checks.
   The mock also exercises queue receipts, overlapping calls, errors and replay
   with two subscribers. Verify real deliveries separately in Streamer.bot.
 - `npm run verify:render` — real-pixel checks in a system Edge/Chrome,

@@ -303,6 +303,7 @@ drawing may renew that timestamp without changing revision.
 ```json
 { "type": "fortuna:status", "connected": true,
   "generatedAt": "2026-07-16T20:04:57.000Z", "revision": 12,
+  "updateAt": "2026-07-16T20:04:56.999Z", "replayPending": false,
   "result": { "requestId": "dock-3", "command": "status", "ok": true },
   "entryCount": 7, "chatEntryCount": 4,
   "entryMode": { "open": true, "closedReason": null, "maxEntries": 25, "windowSec": 120, "secondsLeft": 63 },
@@ -326,13 +327,14 @@ in order, separated by ` · `.
 1. A load warning lasts until restart. This can include a damaged config
    or a discarded last draw.
 2. A save warning lasts until a write succeeds.
-3. A refused redemption can name the viewer alongside a retained exception.
-4. The latest command failure or exception appears last. The timestamp
+3. A Push warning lasts until the sidecar sees the latest snapshot broadcast.
+4. A refused redemption can name the viewer alongside a retained exception.
+5. The latest command failure or exception appears last. The timestamp
    belongs to this final failure and is null for file warnings alone.
 
 A recognized operator command other than `entry` or `status` clears the
-command and redemption notes before it runs. It cannot clear the file
-warnings. Polls, timers and successful chat or reward calls leave the
+command and redemption notes before it runs. File and Push warnings
+have their own recovery conditions. Polls, timers and successful chat or reward calls leave the
 notes in place. A new refusal can replace an earlier one. Exceptions stay
 visible through subsequent refusals. The local `fortuna-sidecar.log` escapes
 control characters and retains a recent tail of about 1 MiB.

@@ -1,3 +1,12 @@
+# Coming in the next update
+
+- The dock waits for your saved limits before opening entries. Spin waits until the list matches the wheel.
+- A missed wheel update can recover automatically. A rejected tag change goes back to its confirmed value, and late replies leave newer edits alone.
+- The eight-ball example keeps a dismissed answer hidden. You can generate the three documentation screenshots again.
+- If you use automatic startup, update **Fortuna Sidecar Start** and keep your local folder path. It now checks that Node can load the connection library.
+
+---
+
 # What's New in 1.0.34
 
 *2026-12-28*
