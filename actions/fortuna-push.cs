@@ -18,7 +18,8 @@
 //      action runs but broadcasts nothing, which shows up as a blank/stale wheel.
 //
 // NOTE: uses ONLY types in Streamer.bot's default C# reference set — JSON is
-// hand-written (no Newtonsoft). Verified pattern from Tally/Zipper on SB 1.0.4.
+// hand-written (no Newtonsoft). Assign Fortuna Push and Fortuna Command to
+// the same blocking queue so a replay cannot overlap an incoming update.
 // Any exception is logged AND broadcast as { type:"fortuna:error", message } so
 // failures are visible, not silent.
 

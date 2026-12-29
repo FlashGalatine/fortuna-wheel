@@ -6,6 +6,8 @@ Reviewed 28 December 2026 against `main` at [`e4b6305`](https://github.com/Flash
 
 The 18 November review covered this same commit. Of its 16 findings, 15 remain active and FOR-14 stays deferred. The three December additions bring the total to 18 active items and one deferred. Address FOR-01, FOR-02 and FOR-18 before relying on a viewer drawing. Check FOR-17 and FOR-19 on each installation.
 
+The findings and installation inventory below describe the audit baseline. Dated notes in each sprint record later work.
+
 ## What the review reproduced
 
 ### FOR-02 · The control page loses drawing limits and sends unloaded settings
@@ -66,6 +68,8 @@ Neither profile has a Command Cooldown trigger attached. Neither has a separate 
 Start with installation checks and the test harness. Implement the sidecar before the dock and overlay so they can use its new results. Group the C# changes in Sprint 5, skip Sprint 6 and verify both installations in Sprint 7.
 
 ### Sprint 0 · Check each installation off stream
+
+**28 December 2026 · Queue verification passed on both installations.** The [paired-call results](PROTOCOL.md#action-queue) improved from 1/40 to 40/40. We verified a timed drawing, two distinct entries, one duplicate, one reveal, refresh during the spin and exact restoration of both saved payloads. Each spin still sent two initial updates before the refresh. Sprint 2 owns that part of FOR-01. A saved untimed drawing from weeks earlier still had its open flag set. Include that replay in FOR-05. The older Command, test binding and reward settings remain unchanged. Twitch chat overlap and redemptions remain untested.
 
 Back up the actions, permissions, trigger bindings, queue assignments and wheel state. Work on one instance at a time. Confirm the serving folders, selected endpoint, intended state sharing and launcher path before starting a sidecar. Check whether the test command is still needed. Never delete a similarly named action on the strength of an old inventory.
 
@@ -134,4 +138,4 @@ Run `npm ci`, install `playwright-core` locally with `npm install --no-save play
 
 On 28 December the clean Windows export passed **398/398 standard checks and 31/31 render checks** with no skips. That includes 41 Command cases with two compile and harness checks. Eleven other checks depend on Windows file handling. The separate browser, sidecar and installation comparisons above are outside those totals.
 
-Keep one PR and tagged release per implementation sprint, stack dependencies in order and use merge commits after maintainer review. Update both changelogs and package versions together. Use the commit count before the release commit for the patch number. Maintain compatibility with the previous pasted actions for one release. This planning PR has no release, deployment or action changes.
+Keep one PR and tagged release per implementation sprint, stack dependencies in order and use merge commits after maintainer review. Update both changelogs and package versions together. Use the commit count before the release commit for the patch number. Maintain compatibility with the previous pasted actions for one release. The original planning PR carried no release, deployment or action changes.

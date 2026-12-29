@@ -126,10 +126,31 @@ run as usual and change `entries`, so they show on the next wheel, not this one.
 spin closes an open drawing when it starts, and `entry` is ignored until one is open
 again.
 
-**Burst warning (SB 1.0.4):** never fire several DoActions to the same action
-within a few milliseconds — Streamer.bot bleeds arguments between them.
-panel-core serializes its queue; the control page sends one batched command per
-click. Follow the same rule from Stream Deck and chat macros.
+### Action queue
+
+Put **Fortuna Command** and **Fortuna Push** on the same blocking queue.
+A successful `DoAction` reply means the request was queued. It does not
+confirm execution, storage or broadcast. A page serializes its own button
+requests until a reply or timeout. Other pages, connect replays, chat,
+redeems and sidecar messages can still arrive together.
+
+We called the installed Command with pairs of distinct synthetic `!entry`
+arguments on two Streamer.bot 1.0.7 installations. Each round started two
+requests without waiting for the first reply. A pair passed when the
+broadcasts contained both original viewer identities, once each.
+
+| Sender | Nonblocking Default | Dedicated blocking queue |
+| --- | ---: | ---: |
+| One connection, back to back | 0/20 | 20/20 |
+| Two connections, simultaneous sends | 1/20 | 20/20 |
+
+Across connections, arrival order can differ. We used
+synthetic viewer arguments over WebSocket. Twitch delivery was outside
+this test. A separate
+drawing on each installation used the served control page, real sidecar
+and overlay. Two distinct viewers and one repeat produced two entries.
+Refreshing during the spin preserved the winner and both pages showed
+the same result. No channel points were spent.
 
 ## `fortuna:status` — ephemeral sidecar status
 

@@ -10,6 +10,13 @@ traceability.
 
 ## [Unreleased]
 
+## [1.0.20] — 2026-12-28
+
+### Streamer.bot setup
+
+- Put Fortuna Command and Fortuna Push on a shared blocking queue. Both viewer identities survived in 40/40 rapid synthetic pairs compared with 1/40 on nonblocking Default across two installations. The [protocol](docs/PROTOCOL.md#action-queue) records the method and limits.
+- The Sprint 0 source edits are comments only. The following previously unreleased changes also ship in this version.
+
 **To upgrade,** follow "Updating an existing install" in the README. The action's code
 didn't change since 1.0.12, so from 1.0.12 there's nothing to paste; from an older version,
 paste it as the steps say. Either way, refresh the wheel's browser source as well: the wheel

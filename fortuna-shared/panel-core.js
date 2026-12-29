@@ -137,12 +137,10 @@
     }, reconnectDelay);
   }
 
-  // Outbound DoActions are SERIALIZED — one in flight at a time, the next sent
-  // only after the previous is acked (or a short fail-safe timeout). Streamer.bot
-  // bleeds arguments between action invocations that arrive in a burst: two
-  // DoActions to the same action within a few ms get their args shuffled
-  // together (verified against SB 1.0.4). A control page firing several settings
-  // at once would corrupt them, so we never let two overlap on the wire.
+  // This page waits for the previous DoAction receipt or a short timeout.
+  // Streamer.bot replies when it queues the action. Other pages, sync requests,
+  // chat and the sidecar can overlap it. Put Fortuna Command and Fortuna Push
+  // together on one blocking queue in Streamer.bot (see README).
   const sendQueue = [];
   let inFlightId = null;
   let inFlightTimer = null;
