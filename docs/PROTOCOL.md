@@ -62,13 +62,18 @@ wheel-specific** — a Magic 8-ball theme is a valid consumer (docs/THEMING.md).
   update at the same `revision`, because the wheel itself hasn't changed.
 - A timed drawing expires at `entryMode.closesAt`. For an untimed drawing
   `closesAt` stays null. The sidecar refreshes `liveUntil` every 10 seconds,
-  30 seconds ahead of its clock, without advancing the revision. Hide the banner
-  when that signal expires. A clean stop tries to publish closed state. A restart
-  always starts closed.
+  30 seconds ahead of its clock, without advancing the revision. The overlay
+  schedules local expiry, including during a disconnect. Untimed updates
+  without a valid `liveUntil` cannot display an invitation. A clean stop
+  tries to publish closed state. A restart always starts closed.
 - Both limits apply on opening and after a list change. A retained viewer
   counts toward `maxEntries`, and every row counts toward 200. A full wheel or
   viewer list leaves the drawing closed with `closedReason` and no deadline.
   Opening at a limit also reports an error. Filling the last slot succeeds.
+- The dock and sidecar cap labels at 80 grapheme clusters. A second limit of
+  1,024 UTF-16 units bounds combining sequences at a complete cluster. The
+  wheel shows up to 22 characters (14 above 16 slices), including the ellipsis.
+  The result card uses the saved label.
 - `tag` is `good | bad | neutral` — it selects the reveal effect (confetti /
   rain / glow).
 - `spin` is `null` until the first draw. After that it holds the in-flight block
@@ -80,23 +85,28 @@ wheel-specific** — a Magic 8-ball theme is a valid consumer (docs/THEMING.md).
   `durationMs` (plus a 300 ms grace so every client's animation has finished).
   If `removeOnDraw` / per-spin `removeAfter` is set, the drawn entry is removed
   in the same revealed broadcast.
+  A spin without a reveal expires 60 seconds after its expected landing.
+  Paint the current list at rest. Never announce the embedded selection
+  based on elapsed time. A restart cannot resume an interrupted draw.
 - `entryCount` and `segments` freeze the wheel at spin time: the slice count, and
   each slice's `label` and `tag` in order. `selectedEntry` is embedded so the reveal
   survives entry mutations. `entries` stays live, because commands still work during
-  a spin and removeOnDraw takes the winner off at the reveal. **A surface that draws
-  the slices paints `segments`, not `entries`, until the reveal is over:** the
-  rotation only lands on the winner on that list. `paintedEntries()` in
-  overlay/spin-math.js makes the choice.
-- A reveal is over once something changes after it. The revealed block carries
-  `revealRevision`, the update `revision` it was revealed at, so a higher `revision`
-  means the wheel has moved on: the overlay hides the result card and paints
-  `entries` again (`revealOnShow()` in overlay/spin-math.js), and the sidecar drops
-  `segments` from the block. A viewer's `!entry` and a drawing closing itself don't
-  count, because nobody has moved on from the result: those updates carry
-  `revealRevision` forward. A `setSettings` change sends an update at the same
-  `revision`, so it doesn't end a reveal either. The card also stops replaying on a
-  reconnect 5 minutes after the spin. A block without these fields, from an older
-  sidecar, paints `entries`.
+  a spin and removeOnDraw takes the winner off at the reveal. Paint the frozen
+  `segments` until the result clears so the rotation lands on the winner.
+  `paintedEntries()` in overlay/spin-math.js falls back to `entries` if an
+  older payload lacks usable segments.
+- The result stays visible for up to five minutes after landing. The sidecar
+  records the update's `revision` as `spin.revealRevision`. A later wheel
+  edit changes the revision and drops `segments`. The overlay clears the
+  card, paints the current list and eases along the shorter arc to zero over
+  one second. A viewer's `!entry` and automatic closure carry the reveal
+  revision forward. Settings leave the revision unchanged. A legacy reveal
+  without `revealRevision` uses only its age.
+- Check `revealOnShow(payload, nowMs)` on every update. Also schedule a
+  local refresh at `expiresAt(spin)` when it returns a future time. A
+  reconnect after expiry starts at rest. Duplicate updates and resizes keep
+  the current animation. Effects run once per spin per page, within ten
+  seconds of landing.
 
 ### Spin determinism
 

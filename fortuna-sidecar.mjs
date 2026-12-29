@@ -51,6 +51,7 @@ const GUARD_PORT = Number(process.env.FORTUNA_GUARD_PORT) || 7493;
 
 const MAX_ENTRIES = 200;
 const LABEL_MAX_CHARS = 80;
+const characters = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 const TAGS = ['good', 'bad', 'neutral'];
 // What newId('e') makes. A saved id has to look like this to be kept: findEntry trims its
 // key, so a blank or padded id could never match, and it tries ids first, so an id like
@@ -260,9 +261,21 @@ function pointWinnerAtRow(spin, savedId, rows) {
   while (rows.some((other) => other.entry.id === spin.selectedEntry.id)) spin.selectedEntry.id = newId('e');
 }
 
+// Bound the number of visible characters and the size of pathological
+// combining sequences. Never keep part of the final grapheme.
+function truncateLabel(text) {
+  const clean = text.replace(/[\uD800-\uDFFF]/gu, '\uFFFD');
+  if (clean.length <= LABEL_MAX_CHARS) return clean;
+  let count = 0;
+  for (const { index, segment } of characters.segment(clean)) {
+    if (++count > LABEL_MAX_CHARS || index + segment.length > 1024) return clean.slice(0, index);
+  }
+  return clean;
+}
+
 function normalizeEntry(e) {
   if (!e || typeof e !== 'object') return null;
-  const label = (textOf(e.label) ?? '').trim().slice(0, LABEL_MAX_CHARS);
+  const label = truncateLabel((textOf(e.label) ?? '').trim());
   if (!label) return null;
   const out = {
     id: typeof e.id === 'string' && ENTRY_ID.test(e.id) ? e.id : newId('e'),

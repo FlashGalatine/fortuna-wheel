@@ -11,6 +11,17 @@
 
   var TAU = Math.PI * 2;
   var REVEAL_MAX_AGE_MS = 5 * 60 * 1000;
+  var SPIN_GRACE_MS = 60 * 1000;
+
+  // Exclusive deadline for the frozen wheel. The five-minute reveal includes
+  // its last millisecond. A missing reveal must never become a local winner.
+  function expiresAt(spin) {
+    if (!spin || !(spin.durationMs > 0) || !Number.isFinite(spin.durationMs)) return NaN;
+    var end = Date.parse(spin.startedAt) + spin.durationMs;
+    if (spin.state === 'spinning') return end + SPIN_GRACE_MS;
+    if (spin.state === 'revealed') return end + REVEAL_MAX_AGE_MS + 1;
+    return NaN;
+  }
 
   // Angle (radians, clockwise from the pointer at 12 o'clock) of the CENTER of
   // segment i on an N-segment wheel drawn with segment 0 starting at the pointer.
@@ -62,7 +73,7 @@
     var spin = payload.spin;
     if (!spin || spin.state !== 'revealed') return false;
     if (spin.revealRevision != null && spin.revealRevision !== payload.revision) return false;
-    return nowMs - (Date.parse(spin.startedAt) + spin.durationMs) <= REVEAL_MAX_AGE_MS;
+    return nowMs < expiresAt(spin);
   }
 
   // The slices to paint. The rotation only lands on the winner on the list it was worked
@@ -72,7 +83,7 @@
   // the live list.
   function paintedEntries(payload, nowMs) {
     var spin = payload.spin;
-    if (!spin || !(spin.state === 'spinning' || revealOnShow(payload, nowMs))) return payload.entries;
+    if (!spin || !(spin.state === 'spinning' && nowMs < expiresAt(spin) || revealOnShow(payload, nowMs))) return payload.entries;
     var slices = spin.segments;
     var usable = Array.isArray(slices) && slices.length === spin.entryCount && slices.every(function (s) {
       return s && typeof s.label === 'string' && typeof s.tag === 'string';
@@ -80,5 +91,5 @@
     return usable ? slices : payload.entries;
   }
 
-  root.FortunaSpinMath = { TAU: TAU, segmentCenter: segmentCenter, jitter: jitter, targetRotation: targetRotation, ease: ease, progress: progress, rotationAt: rotationAt, segmentAt: segmentAt, revealOnShow: revealOnShow, paintedEntries: paintedEntries };
+  root.FortunaSpinMath = { TAU: TAU, segmentCenter: segmentCenter, jitter: jitter, targetRotation: targetRotation, ease: ease, progress: progress, rotationAt: rotationAt, segmentAt: segmentAt, expiresAt: expiresAt, revealOnShow: revealOnShow, paintedEntries: paintedEntries };
 })(typeof window !== 'undefined' ? window : globalThis);
