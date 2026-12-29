@@ -6,7 +6,7 @@
 // control-render.png (gitignored). Run: npm run verify:render
 // First time: npm ci
 
-import { assertRunning, spawnTracked, startMock, stopChild } from './tools/test-processes.mjs';
+import { assertRunning, mockMessage, spawnTracked, startMock, stopChild } from './tools/test-processes.mjs';
 import { testControls } from './tools/control-checks.mjs';
 import { testWheel } from './tools/wheel-checks.mjs';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -311,6 +311,30 @@ try {
     await control.waitForSelector('body.ready .ready-banner', { timeout: 4000 });
     check('control: a timed window actually expires on the sidecar',
       (await control.innerText('#status')).includes('closed') && await page.locator('#entries-banner').isHidden());
+    // The list and status travel via two actions. Keep the actual dock
+    // connected while one fails, then prove both it and replay recover.
+    const conditions = (options) => mockMessage(mock, 'conditions', { options });
+    try {
+      await conditions({ reject: 'Fortuna Push' });
+      await control.fill('#new-label', 'Waiting for Push');
+      await control.click('#btn-add');
+      await control.waitForFunction(() => document.querySelector('#status').textContent.includes('could not run Fortuna Push'), null, { timeout: 5000 });
+      check('control: a saved addition missing from replay blocks Spin and the ready banner',
+        await control.isDisabled('#btn-spin') && !await control.isVisible('.ready-banner')
+          && await control.isVisible('#replay-note') && await control.locator('.entry').count() === 1);
+      await conditions({});
+      await control.waitForSelector('body.ready .ready-banner', { timeout: 15000 });
+      check('control: successful publication restores the full drawing without a second Add',
+        await control.isEnabled('#btn-spin') && !await control.isVisible('#replay-note')
+          && (await control.locator('.entry .lbl').allTextContents()).join('|') === 'Back to work|Waiting for Push');
+      await control.reload();
+      await control.waitForSelector('#btn-spin:enabled', { timeout: 5000 });
+      check('control: reloading after recovery gives the same list and saved limits',
+        (await control.locator('.entry .lbl').allTextContents()).join('|') === 'Back to work|Waiting for Push'
+          && await control.inputValue('#max-entries') === '50' && await control.inputValue('#window-sec') === '1');
+    } finally {
+      await conditions({});
+    }
     await control.close();
 
     // Hand-delivered updates, for the two cases the sidecar can't produce on demand.
