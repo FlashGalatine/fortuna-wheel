@@ -1,3 +1,13 @@
+# What's New in 1.0.26
+
+*2026-12-28*
+
+**The dock keeps what you type.** A status refresh no longer resets the viewer cap or changes a timed drawing into an unlimited one. Highlighted edits stay visible until confirmed. Press Escape in a field to restore the last confirmed value. If an addition stays unconfirmed, check the list before trying again.
+
+Use the updated sidecar, copy the shared folder and reload the dock. Confirm both actions still share a blocking queue.
+
+---
+
 # What's New in 1.0.24
 
 *2026-12-28*

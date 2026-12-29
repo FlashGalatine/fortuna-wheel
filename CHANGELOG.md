@@ -10,6 +10,15 @@ traceability.
 
 ## [Unreleased]
 
+## [1.0.26] — 2026-12-28
+
+### Control page and transport
+
+- Keep versioned edits through blur, status polls and other docks. Escape restores the last confirmed field. Unlock settings after initial sync and send one changed setting at a time.
+- Preserve Add until its identified sidecar result arrives. Report transport loss, rejected actions, execution errors, uncertainty, a silent sidecar and a Default queue. Ignore stale lists. Do not replay on reconnect.
+- Validate the local port shortcut on both pages and retry failed socket construction. Keep explicit endpoint overrides.
+- Exercise the timing cases, two docks, real timed expiry, narrow layouts and failed sends in Chromium.
+
 ## [1.0.24] — 2026-12-28
 
 ### Sidecar delivery and recovery
