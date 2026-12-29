@@ -13,15 +13,17 @@ CSS variables or replace the whole presentation (Magic 8-ball, crystal ball…)
 ![The wheel](docs/shot-wheel.png)
 ![A revealed draw](docs/shot-reveal.png)
 
-- **No cloud, no accounts** — everything runs on your machine over
-  Streamer.bot's WebSocket.
-- **Deterministic spins** — the sidecar picks the winner once; every OBS
-  source derives the identical animation and lands on the same slice at the same
-  moment, and the control page shows the drawn entry as text after the reveal
-  ([docs/PROTOCOL.md](docs/PROTOCOL.md)).
-- **State survives restarts** — entries, settings, and the last draw persist
-  in `config.json`, and a stop during a save leaves the last whole one; overlays
-  repaint on reconnect via a sync-on-connect replay.
+- **Local control.** Fortuna uses the Streamer.bot WebSocket on your PC.
+- **One result per draw.** The sidecar picks the winner and the animation
+  parameters. Each browser uses the same starting time. Keep OBS and the
+  sidecar on one PC or synchronize their clocks. A slow overlay clock can
+  show the result before the wheel lands. A fast one can hide an open
+  drawing early. If the clock moves backward, an older timestamp can also
+  make an update look stale. [Clock recovery and replay](docs/OPERATIONS.md#clocks-and-replay)
+  explains when to reload.
+- **Saved state.** The sidecar restores entries, settings and the last
+  revealed draw from `config.json`. A reconnect replays Streamer.bot's
+  last update. Check the dock for a live connection before taking entries.
 
 ## Pieces
 
@@ -35,7 +37,13 @@ CSS variables or replace the whole presentation (Magic 8-ball, crystal ball…)
 
 ## Setup
 
-Requirements: [Streamer.bot](https://streamer.bot) 1.0.4+, Node ≥ 18, OBS.
+Use [Streamer.bot](https://streamer.bot) 1.0.4 or later, OBS and Node.js.
+The sidecar runs on Node 18. Use a supported Node release with the
+[`writeFile` flush option](https://nodejs.org/docs/latest-v22.x/api/fs.html#fspromiseswritefilefile-data-options)
+for stronger save protection. Node added it in 20.10.0 and 21.0.0.
+On Node 18 the temporary file is still renamed after writing, but the
+sidecar cannot request that its contents reach storage first. Keep a
+backup before changing machines or switching profiles.
 
 First, get the code onto the machine that runs Streamer.bot — either
 
@@ -43,15 +51,24 @@ First, get the code onto the machine that runs Streamer.bot — either
 git clone https://github.com/FlashGalatine/fortuna-wheel.git
 ```
 
-or click **<> Code → Download ZIP** on the repo page and extract it. The
-`<repo>` paths below refer to that folder.
+or click **<> Code → Download ZIP** and extract it. The `<repo>` paths
+below refer to that folder. For a specific release, check out its tag or
+download that tag's ZIP. In the folder run `npm ci --omit=dev` to install
+the locked runtime dependency before trying the hidden launcher.
+
+**Upgrading or using two channels?** Start with the
+[operator checklist](docs/OPERATIONS.md). Use separate folders for
+independent wheels and protect existing state before starting either copy.
 
 ### 1. Streamer.bot servers
 
-- **WebSocket Server** (Servers/Clients → WebSocket Server): Start it on
-  `127.0.0.1:8080` with **Authentication OFF**.
-- **HTTP Server** (Servers/Clients → HTTP Server): Start it on `7474` and add
-  two Path → Folder maps pointing into this repo:
+- **WebSocket Server** (Servers/Clients → WebSocket Server) uses
+  `127.0.0.1:8080`. Fortuna currently requires an unauthenticated local
+  connection. Keep the server on loopback. If the server requires
+  authentication, leave its protections in place. The shared authentication
+  work is deferred.
+- **HTTP Server** (Servers/Clients → HTTP Server) uses port `7474`. Map only
+  these two folders so the config and log stay private.
 
 | Path | Folder |
 |---|---|
@@ -94,6 +111,9 @@ Attach the commands you need directly to **Fortuna Command**. Configure
 permissions in Streamer.bot before enabling them.
 
 - **`!entry`** is open to viewers during a drawing. Extra text is ignored.
+  One entry per viewer applies to chat entries only. A viewer you add by
+  hand can still enter through chat and have two slices. Check for matching
+  names before a draw.
 - **`!wheel`** is for moderators only. It accepts `openEntries`, `closeEntries`,
   `spin`, `addEntry`, `removeEntry`, `removeDrawn` and `status` in any letter
   case. Try `!wheel addEntry Run it back | bad` or `!wheel SPIN`.
@@ -124,10 +144,12 @@ action, as described below.
 
 **Updating an existing installation**
 
-1. Back up the actions, queue assignments, triggers, folder path, references
-   and `config.json` if present. Stop this installation's sidecar. Use Ctrl+C
-   in its window or identify the exact hidden process before ending it.
-2. Update the files together. Keep the local wheel data and launcher path.
+1. Close entries and wait for the reveal and any outstanding save. Back up
+   the [files and Streamer.bot state](docs/OPERATIONS.md#before-you-change-anything).
+   Stop this installation's sidecar. Use Ctrl+C in its window or identify
+   the exact hidden process before ending it.
+2. Update the files together and run `npm ci --omit=dev`. Keep local wheel
+   data, `instance-name.txt` if used, and the correct launcher path.
 3. Paste the new `fortuna-command.cs`. If using the launcher, paste
    `fortuna-sidecar-start.cs` too, restoring the local `BUNDLE` and
    `System.dll` reference. Choose **Save and Compile** for each. **Compile**
@@ -156,9 +178,11 @@ costs the points.
 
 ### 4. Run the sidecar
 
-Double-click `start-fortuna.bat` (installs deps on first run), or
-`npm ci --omit=dev && npm run sidecar`. Fortuna needs guard port 7493.
-If it is in use, check which program holds it before starting another copy.
+After setup, choose **one** start method. Use `npm run sidecar`,
+double-click `start-fortuna.bat`, or run **Fortuna Sidecar Start**.
+The batch file installs dependencies if the `ws` package is missing.
+Fortuna needs guard port 7493. If it is in use, check which program holds
+it before starting another copy.
 For a hidden start, check `fortuna-sidecar.log` beside your config. It keeps
 about 1 MiB of recent output, including viewer names and wheel labels. Keep
 it private. Use Ctrl+C for an orderly stop so Fortuna can close an open
@@ -169,8 +193,9 @@ a separate folder, including its own `config.json`. In each folder put the
 exact Streamer.bot instance name on one line in `instance-name.txt` beside
 the active configuration. Use different names. Restart the sidecar after
 changes. A mismatched name stops the sidecar before it can send a wheel.
-Stop the previous sidecar before switching, then verify the intended list
-and last result in the dock. Keep both local files out of Git.
+[Switch profiles off stream](docs/OPERATIONS.md#switch-profiles) and
+verify the intended list and last result before making the source visible.
+Keep both local files out of Git.
 
 ### 5. OBS sources
 
@@ -206,6 +231,12 @@ and last result in the dock. Keep both local files out of Git.
    The overlay hides the invitation at the deadline. An untimed drawing
    needs a fresh signal from the sidecar at least every 30 seconds.
 
+**Clearing the wheel.** *Clear viewer entries* removes chat rows and
+keeps manual entries. *Clear ALL* asks for confirmation. The
+[`clearEntries` command](docs/PROTOCOL.md#fortunacommand--the-control-channel)
+also supports clearing only manual rows with `streamer`. Always give it
+a scope. A blank operator value clears everything.
+
 If the sidecar stops mid-spin, restarting it won't finish or retry that draw.
 The overlay waits up to a minute after landing for an official result, then
 returns to the current list without announcing a winner. Check the dock and
@@ -223,7 +254,8 @@ sidecar replies, check the running process and its selected endpoint.
 A **Default** queue warning means both actions need a dedicated blocking
 queue. Confirm blocking in Streamer.bot even when the warning is absent.
 The dock keeps an unconfirmed Add draft. Reconnecting never resends a spin
-or an addition.
+or an addition. A saved list alone cannot tell you whether the sidecar
+is online. See [diagnostics and recovery](docs/OPERATIONS.md#read-the-dock).
 
 ## Dev / verification
 
@@ -232,8 +264,10 @@ For development use Node 20.10+ and `npm ci`. This installs the pinned
 Run the two verification scripts one at a time. Each starts its own mock
 on loopback and exits with an error if a required port is already in use.
 
-- `npm start` — mock Streamer.bot (HTTP :7474 + WS :8080) with a landing page;
-  `/mock/fixture` broadcasts a sample wheel, POST `/mock/push` any payload.
+- `npm start` starts the mock on HTTP 7474 and WebSocket 8080 by default.
+  Those are also the live ports. Use the [isolated practice setup](docs/OPERATIONS.md#practice-without-a-live-bot)
+  when a real bot is present. The mock supports `/mock/fixture` and a POST
+  to `/mock/push`.
 - `npm run verify` — offline checks for spin math determinism, the real
   panel-core against the mock (subscribe case, sync replay, serialized queue),
   HTTP maps, the mock's copy of the action's mapping, a real sidecar E2E (entry CRUD,
@@ -255,6 +289,10 @@ on loopback and exits with an error if a required port is already in use.
 - `npm run shots` — regenerates the docs screenshots.
 
 ## Ports
+
+The [override table](docs/OPERATIONS.md#ports-and-overrides) covers
+the sidecar, mock and browser settings. The test-only duration override
+belongs in a disposable process.
 
 | Port | What |
 |---|---|

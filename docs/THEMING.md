@@ -62,9 +62,16 @@ At reveal, wheel.js calls `FORTUNA_EFFECTS[tag]({ canvas, entry, durationMs, var
 - `durationMs` — from `--fortuna-fx-duration`
 - `vars(name)` — live CSS variable lookup
 
-Each effect **returns a cancel function**; wheel.js calls it when the next
-update arrives. To replace one, add a script after `effects.js` in
-`wheel.html` (or your theme copy of it):
+Return a cleanup function that stops the animation and clears its canvas.
+The wheel calls it when the reveal is dismissed or a new effect replaces
+the old one. A replay, settings change or viewer entry that keeps the
+same reveal visible leaves the effect running. Make cleanup safe to call
+even after the animation has finished.
+
+The built-in wheel starts an effect once per spin per loaded page, within
+ten seconds of the expected landing. An older result can still show its
+card without the animation. To replace an effect, add a script after
+`effects.js` in `wheel.html` or your theme copy.
 
 ```html
 <script src="effects.js"></script>
@@ -168,16 +175,18 @@ page decides everything visual. A complete, working 8-ball:
 </script>
 ```
 
-Drop it in `overlay/` (e.g. `eightball.html`), add it as an OBS browser source
-at `http://127.0.0.1:7474/fortuna-overlay/eightball.html`, and it spins — well,
-shakes — in perfect sync with every other OBS source, because all timing
-derives from the shared `spin` block. Use `spin.selectedEntry.tag` if you want
-your own good/bad theatrics.
+Save the page as `overlay/eightball.html` and use
+`http://127.0.0.1:7474/fortuna-overlay/eightball.html` in OBS.
+The animation uses the shared `spin` block and the browser clock.
+[Keep clocks synchronized](OPERATIONS.md#clocks-and-replay) and wait for
+a confirmed reveal before showing the answer. The selected entry's
+`tag` can choose a custom effect.
 
 ## Dev loop without Streamer.bot
 
-`npm start` runs the mock SB server on :7474/:8080. Open
-`http://127.0.0.1:7474/`, load the sample payload with
-[/mock/fixture](http://127.0.0.1:7474/mock/fixture), and style against it —
-POST any custom `fortuna:update` JSON to `/mock/push` to test states (a spin in
-progress, a revealed bad draw, entries open…).
+Use the [isolated practice setup](OPERATIONS.md#practice-without-a-live-bot)
+when a real bot is running. The mock landing page links to the control
+page, wheel and sample payload. A POST to `/mock/push` on the **mock**
+HTTP port accepts a custom `fortuna:update`. To test expiry, use a fresh
+`generatedAt` and a `startedAt` relative to the current time. For custom
+themes use the same `?sbport=` as the mock wheel.

@@ -35,8 +35,10 @@ not authenticate the server.
 
 ## `fortuna:update` — the persisted wheel state
 
-Broadcast on every state change; replayed on connect. **Nothing in it is
-wheel-specific** — a Magic 8-ball theme is a valid consumer (docs/THEMING.md).
+The sidecar broadcasts each wheel change through **Fortuna Push**.
+A new overlay requests the saved update on connect. A replay can arrive
+before a sidecar is running. Only a fresh status confirms that the
+sidecar is answering. [Custom themes](THEMING.md) can use the same payload.
 
 ```json
 {
@@ -48,21 +50,22 @@ wheel-specific** — a Magic 8-ball theme is a valid consumer (docs/THEMING.md).
     { "id": "e_c3d4", "label": "chatter_99", "tag": "good", "source": "chat",
       "user": "chatter_99", "userId": "u99" }
   ],
-  "entryMode": { "open": true, "maxEntries": 25, "windowSec": 120,
-                 "closesAt": "2026-07-16T20:06:00.000Z", "liveUntil": null, "closedReason": null },
+  "entryMode": { "open": false, "maxEntries": 25, "windowSec": 120,
+                 "closesAt": null, "liveUntil": null, "closedReason": null },
   "settings": { "removeOnDraw": false, "defaultChatTag": "good" },
   "spin": {
     "spinId": "s_mrn41x2a",
-    "entryCount": 8,
+    "entryCount": 2,
     "segments": [
       { "label": "Win with no jumping", "tag": "bad" },
       { "label": "chatter_99", "tag": "good" }
     ],
-    "selectedIndex": 3,
-    "selectedEntry": { "id": "e_c3d4", "label": "chatter_99", "tag": "good", "source": "chat" },
+    "selectedIndex": 1,
+    "selectedEntry": { "id": "e_c3d4", "label": "chatter_99", "tag": "good", "source": "chat",
+                       "user": "chatter_99", "userId": "u99" },
     "seed": 987654321,
     "startedAt": "2026-07-16T20:04:00.000Z",
-    "durationMs": 6000,
+    "durationMs": 5024,
     "extraSpins": 5,
     "state": "spinning"
   }
@@ -90,10 +93,11 @@ wheel-specific** — a Magic 8-ball theme is a valid consumer (docs/THEMING.md).
 - `spin` is `null` until the first draw. After that it holds the in-flight block
   (`state:"spinning"`) or the last revealed block (`state:"revealed"`): every later
   update re-carries the revealed block, including after `clearEntries` and a sidecar
-  restart. Compare `spinId` to tell a new draw from a re-carried one;
-  `fortuna:status.spinning` says whether a spin is in flight. The sidecar broadcasts
-  once with `state:"spinning"` at spin start and again with `state:"revealed"` after
-  `durationMs` (plus a 300 ms grace so every client's animation has finished).
+  restart. Compare `spinId` to tell a new draw from a replay.
+  `fortuna:status.spinning` says whether a spin is in flight. The sidecar
+  sends one initial `spinning` update. The same spin can appear again in
+  replays or subsequent edits. The sidecar schedules the `revealed` update
+  for `durationMs` plus a 300 ms grace period.
   If `removeOnDraw` / per-spin `removeAfter` is set, the drawn entry is removed
   in the same revealed broadcast.
   A spin without a reveal expires 60 seconds after its expected landing.
@@ -116,13 +120,14 @@ wheel-specific** — a Magic 8-ball theme is a valid consumer (docs/THEMING.md).
 - Check `revealOnShow(payload, nowMs)` on every update. Also schedule a
   local refresh at `expiresAt(spin)` when it returns a future time. A
   reconnect after expiry starts at rest. Duplicate updates and resizes keep
-  the current animation. Effects run once per spin per page, within ten
-  seconds of landing.
+  the current animation. A page can start the effect once for the current
+  spin, up to ten seconds after landing. [Effect cleanup](THEMING.md#swapping-the-reveal-effects)
+  follows dismissal or replacement of the effect.
 
 ### Spin determinism
 
-The winner and every animation parameter are decided ONCE, in the sidecar.
-Every overlay / OBS source derives the identical animation (overlay/spin-math.js):
+The sidecar chooses the winner and animation parameters once.
+Each overlay computes its rotation in [spin-math.js](../overlay/spin-math.js).
 
 ```
 seg           = 2π / entryCount
@@ -133,9 +138,17 @@ progress p    = clamp((now − startedAt) / durationMs, 0, 1)
 rotation(p)   = θ · (1 − (1−p)^5)                            // ease-out quintic
 ```
 
-A client connecting mid-spin computes elapsed time from `startedAt` and joins
-the animation in progress (or jumps straight to the rest position). Multiple
-OBS sources therefore always land on the same slice at the same moment.
+A client connecting mid-spin computes elapsed time from `startedAt` with
+its own clock. After landing it waits for a confirmed reveal. A clock offset
+changes the local animation, effect age and banner deadlines. The sidecar
+schedules the reveal with a separate timer.
+
+The dock compares lists and statuses independently. The overlay compares
+wheel updates. Both prefer a newer `generatedAt` even if the revision
+counter reset. At equal times, or with two undated legacy messages, a
+lower revision loses. A message without a usable time cannot replace a
+dated one. A backward clock step followed by a restart can leave the old
+view in place. [Resynchronize and refresh the clients](OPERATIONS.md#clocks-and-replay).
 
 ## `fortuna:command` — the control channel
 
@@ -184,17 +197,31 @@ The sidecar accepts these commands. `value` is a string, with JSON where indicat
 | `setEntries` | JSON array of `{label, tag?, source?, user?, userId?, id?}` — batched full replace; `[]` clears, and a list with nothing usable in it is refused. An `id` is kept only if it looks like one the sidecar made (`e_…`) and no earlier row holds it; any other row gets a new one | operator scripts |
 | `openEntries` | JSON `{maxEntries?, windowSec?}` | control page / `!wheel openEntries` |
 | `closeEntries` | — | control page / `!wheel closeEntries` |
-| `entry` | — (label = the chatter's name; deduped by `userId`) | chat `!entry` |
+| `entry` | Uses the viewer name supplied by the trigger. Only chat rows participate in duplicate detection. | chat `!entry` |
 | `spin` | optional JSON `{removeAfter?: bool}` | control page / `!wheel spin` / Reward Redemption trigger |
 | `removeDrawn` | — removes the last revealed spin's entry | control page / `!wheel removeDrawn` |
 | `setSettings` | JSON `{removeOnDraw?, defaultChatTag?}` — batched. A change sends an update at the same `revision`; anything else sends only a status | control page |
 | `status` | — request a `fortuna:status` snapshot | any |
 | `__status` | reserved — the sidecar's own status relay (see below) | sidecar only |
 
-A busy or empty wheel refuses a spin immediately. A refused redemption names
-the viewer and reason in the dock. It never queues a later draw or refunds
-automatically. A successful spin closes the current drawing. List changes
-remain available and affect the next wheel. `entry` requires an open drawing.
+**Viewer identity.** During an open drawing, a nonempty incoming `userId`
+is compared with the IDs of existing chat rows. Without an ID, the sidecar
+compares the chat user names case-insensitively. A manual label can match
+a viewer. Different IDs can also produce the same display name. Use the
+entry ID for unambiguous removal. Removing by label takes the first match.
+
+**Clearing.** `chat` removes viewer rows and `streamer` removes manual rows.
+`all` removes both. An empty or whitespace-only direct operator value means
+`all`. Use an explicit scope in scripts. The current Command action drops
+a missing or invalid chat scope with a log warning. The sidecar also refuses
+blank chat scopes and unknown scopes. Clearing the list preserves the last
+draw. It does not by itself close an open entry window.
+
+**Redemptions.** A busy or empty wheel refuses a spin immediately. A
+refused redemption names the viewer in the dock when the event supplies a
+name or ID. It never queues a later draw or refunds automatically. A
+successful spin closes the current drawing. List changes remain available
+and affect the next wheel.
 
 ### Action queue
 
@@ -258,7 +285,7 @@ status without an identified command carries `result: null`.
   "generatedAt": "2026-07-16T20:04:57.000Z", "revision": 12,
   "result": { "requestId": "dock-3", "command": "status", "ok": true },
   "entryCount": 7, "chatEntryCount": 4,
-  "entryMode": { "open": true, "maxEntries": 25, "windowSec": 120, "secondsLeft": 63 },
+  "entryMode": { "open": true, "closedReason": null, "maxEntries": 25, "windowSec": 120, "secondsLeft": 63 },
   "ready": false, "spinning": false,
   "lastSpin": { "label": "chatter_99", "tag": "good" },
   "settings": { "removeOnDraw": false, "defaultChatTag": "good" },
@@ -271,31 +298,31 @@ button. It clears when a spin starts, a drawing opens, `clearEntries` runs, or t
 wheel empties any other way. It stays off during a spin, so a drawing closed mid-spin
 shows as ready after the reveal.
 
-`lastError` carries a refused command, an exception or a failed action
-receipt. A failed status relay is recorded for the next working request
-to avoid an error loop. A later refusal can replace an earlier refusal.
-An exception stays visible until the next operator command. File diagnostics
-go to `fortuna-sidecar.log` beside the config. The sidecar escapes control
-characters and keeps a recent tail when the log reaches 1 MiB.
+The dock shows `lastError` with `lastErrorAt` when a failure is dated.
+A rejected status relay is reported on the next working request so an
+error cannot trigger a response loop. The text can combine these notes
+in order, separated by ` · `.
 
-An operator edit or spin clears the previous command note. If it fails,
-its own failure becomes the note. A restart also clears it. Successful
-chat commands, viewer entries, rewards, status probes and timers preserve
-the note. A refusal can replace another refusal. A thrown exception stays
-visible through chat and reward traffic.
+1. A load warning lasts until restart. This can include a damaged config
+   or a discarded last draw.
+2. A save warning lasts until a write succeeds.
+3. A refused redemption can name the viewer alongside a retained exception.
+4. The latest command failure or exception appears last. The timestamp
+   belongs to this final failure and is null for file warnings alone.
 
-`lastErrorAt` is when it happened (an ISO time, `null` with no note). The control
-page shows it, so an old note reads as a past event and not a current fault.
-
-The text can also carry two standing notes about `config.json`, ahead of the latest
-failure and joined with ` · `: one about how it loaded, which lasts until a restart,
-and one while saves keep failing, which ends when a save lands. No command clears
-either. The one about how it loaded covers a bad saved last draw as well as a damaged
-file, and a file with both problems shows both. `lastErrorAt` dates only the failure
-at the end of the text, and is `null` when the text holds only standing notes.
+A recognized operator command other than `entry` or `status` clears the
+command and redemption notes before it runs. It cannot clear the file
+warnings. Polls, timers and successful chat or reward calls leave the
+notes in place. A new refusal can replace an earlier one. Exceptions stay
+visible through subsequent refusals. The local `fortuna-sidecar.log` escapes
+control characters and retains a recent tail of about 1 MiB.
 
 ## `fortuna:error`
 
-`{ "type": "fortuna:error", "message": "…" }` is broadcast by the C#
-actions' catch blocks. The dock shows the error without attributing it to
-a specific command. It may come from another dock, chat or a replay.
+A C# action that catches an exception broadcasts
+`{ "type": "fortuna:error", "message": "…" }`. The dock displays
+**Fortuna action failed** and the message. This event has no request
+ID. It may come from another dock, a viewer or replay. Inspect the action
+log and the current wheel before retrying. A rejected queue receipt,
+an unconfirmed operation and a sidecar status note are separate cases.
+See [dock diagnostics](OPERATIONS.md#read-the-dock).

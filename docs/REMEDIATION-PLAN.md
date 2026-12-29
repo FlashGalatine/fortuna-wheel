@@ -1,12 +1,14 @@
 # Fortuna remediation plan
 
-Reviewed 28 December 2026 against `main` at [`e4b6305`](https://github.com/FlashGalatine/fortuna-wheel/commit/e4b63052b83d113e64b269532803756fe20e9922). The package still says 1.0.12. This revision also includes the [unreleased changes](../CHANGELOG.md#unreleased) after the 1.0.12 release commit `c0ff3a2`.
+The 28 December 2026 audit covered [`main` at `e4b6305`](https://github.com/FlashGalatine/fortuna-wheel/commit/e4b63052b83d113e64b269532803756fe20e9922). That revision still reported 1.0.12 and included changes since release commit `c0ff3a2`. [Version 1.0.20](../CHANGELOG.md#1020--2026-12-28) includes those changes.
 
 **Before the next viewer drawing, verify the action queue, the submitted limits and the space left on the wheel.** At the audit baseline, in a browser test, the operator entered 50 viewers and 60 seconds. After a routine status refresh, the page requested 25 places with no timeout. A full wheel could also invite viewers to enter and then refuse them.
 
 The 18 November review covered this same commit. Of its 16 findings, 15 were active and FOR-14 stays deferred. The three December additions brought the total to 18 active items and one deferred. Install the FOR-01, FOR-02 and FOR-18 changes together before relying on a viewer drawing. Check FOR-17 and FOR-19 on each installation.
 
-The findings and installation inventory below describe the audit baseline. Dated notes in each sprint record later work.
+**Handoff · 28 December 2026.** The sprint branches address all 18 active findings. FOR-14 remains open for shared authentication. The operator accepted synthetic chat and reward tests for both installations. See [Sprint 7](#sprint-7--verify-installation-and-handoff) for the installation results and [Operating Fortuna](OPERATIONS.md) for switching and recovery.
+
+The findings and inventory below describe the audit baseline. Dated notes in each sprint record later work.
 
 ## What the review reproduced
 
@@ -41,7 +43,7 @@ Before the first status, changing either setting sent **both** fields. Checking 
 | Replay a timed drawing after expiry, or a spin 90 seconds past its expected end without a reveal | The entry banner stayed visible. The overdue spin still painted its frozen list. |
 | Place an emoji across the 22-character label truncation boundary | The painted text contained an unpaired surrogate. Moving the emoji one position earlier kept it intact. |
 
-## Streamer.bot integration review
+## Streamer.bot integration review at the audit baseline
 
 Both Streamer.bot 1.0.7 installations have one enabled copy each of Fortuna Command, Fortuna Push and Fortuna Sidecar Start. Command and Push share the nonblocking Default queue. The saved permissions allow `!entry` for viewers and restrict `!wheel` to moderators. The Push logic matches the reviewed source. Both profiles map the same folders. Neither launcher has a startup trigger.
 
@@ -57,7 +59,7 @@ Neither profile has a Command Cooldown trigger attached. Neither has a separate 
 
 ## Findings from source review
 
-| Area | Current behavior |
+| Area | Audit baseline |
 | --- | --- |
 | FOR-06, FOR-07, FOR-12 | The [relay](../actions/fortuna-command.cs) forwards a redemption as a spin. A busy or empty wheel refuses it. Moderator subcommands retain their original case, have no allowlist and can clear the list with a blank scope. The relay logs entire status and list messages. |
 | FOR-08, FOR-09, FOR-10 | The transport uses the port parameter without checking its range. A failed socket constructor can stop retries. Repeated starts can make identical recovery copies. A hidden launch reports process creation before the sidecar is ready. |
@@ -140,6 +142,21 @@ The installations share a port and an instance ID. Each now has a separate folde
 
 ### Sprint 7 · Verify installation and handoff
 
+**28 December 2026 · FOR-13, FOR-15, FOR-16 and FOR-19 verified.** A clean Windows copy with only the runtime dependency passed **14/14 practice checks**. A manual label and a chat entry with the same text coexisted. Repeating the viewer did not add a slice. The dock, wheel and example theme agreed on one winner. Replay preserved the effect, clearing the result stopped it and a restart restored the list and previous draw with entries closed. Restoring a saved config also recovered its settings and revision.
+
+| Check | Installation A | Installation B |
+| --- | --- | --- |
+| Independent data on launch | Seven entries, settings and previous result retained. Closed on return from B. | Seven entries, settings and previous result retained. The old untimed window closed. |
+| Saved actions and HTTP mappings | 92 checks passed. Both maps served all seven expected files. Both unrestricted reward triggers disabled. | 92 checks passed. Both maps served all seven expected files. No reward triggers bound. |
+| Synthetic drawing, refresh and restart | Closed at two distinct viewers. One matching result. Only A's test data returned. | Closed at two distinct viewers. One matching result. Only B's test data returned. |
+| Wrong instance on the shared port | A's sidecar exited before sending data to B. | B's sidecar exited before sending data to A. |
+
+We switched from A to B and back to A. Each mismatch released the guard and left the other bot's replay intact. We tested the dock in a browser and the wheel in temporary OBS previews off program. Both previews used the deployed URL and saved source dimensions. We removed the temporary scenes and checked program, preview, sources and outputs. No permanent scene or dock was added.
+
+We rehearsed rollback in private copies, leaving both installations deployed. For each profile we compiled all three previous actions against the harness, checked references, queue, permissions, both mappings and seven original assets, and restored the exact prior replay. Neither installation had a prior config. The rollback retained the reward safeguards. Real Twitch delivery, permission enforcement and point transfers were outside the approved test.
+
+With the [protocol example](PROTOCOL.md#spin-determinism), three isolated browser clocks agreed on the selected slice. At the scheduled reveal a clock two seconds behind still had 1.7 seconds of animation left. A clock two seconds ahead hid an invitation with a second remaining. All three ignored an older timestamp and accepted a fresh update after the revision reset. See [clock recovery](OPERATIONS.md#clocks-and-replay).
+
 - **FOR-13.** Document that viewer deduplication covers chat entries only. A manually added label can match a viewer.
 - **FOR-15 and FOR-16.** Correct the effect lifecycle, clear scopes, error reporting, environment overrides and release numbering. Distinguish Node 18 compatibility from the save flush available since Node 20.10. Document why animation, reveal and stale-update checks need synchronized clocks.
 - **FOR-19.** Follow the README from a clean folder. Stop the previous sidecar before changing profiles. Check the intended config, stored Push replay, mapped files, launcher, dock and OBS source on each installation. Test a restart and a switch in both directions with distinguishable synthetic lists.
@@ -150,6 +167,6 @@ The installations share a port and an instance ID. Each now has a separate folde
 
 Use Node 20.10+ for development. Run `npm ci`, then run `npm run verify` and `npm run verify:render` sequentially. Use a disposable config and the mock ports 7478, 8084 and 7494. Use Windows with the .NET Framework compiler and a supported Chromium browser for the full run.
 
-On 28 December the clean Windows export passed **398/398 standard checks and 31/31 render checks** with no skips. That includes 41 Command cases with two compile and harness checks. Eleven other checks depend on Windows file handling. The separate browser, sidecar and installation comparisons above are outside those totals.
+The 28 December audit baseline passed **398/398 standard checks and 31/31 render checks**. Sprint 7 passed **544/544 standard checks and 113/113 render checks** on Windows with no skips. The clean installation, clock comparisons, deployment checks and rollback rehearsals are separate from those totals.
 
 Keep one PR and tagged release per implementation sprint, stack dependencies in order and use merge commits after maintainer review. Update both changelogs and package versions together. Use the commit count before the release commit for the patch number. Maintain compatibility with the previous pasted actions for one release. The original planning PR carried no release, deployment or action changes.

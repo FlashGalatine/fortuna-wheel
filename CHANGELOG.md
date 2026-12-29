@@ -1,8 +1,11 @@
 # Changelog
 
 All notable changes to **Fortuna** are recorded here. The format follows
-[Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the patch number
-tracks the repository's commit count at release time.
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/). For the remediation
+releases starting at 1.0.20, the patch number is the output of
+`git rev-list --count HEAD` on the sprint branch **before** the release
+commit. Update both changelogs and both package files together. The tag
+points to the resulting release commit. Earlier versions predate this rule.
 
 Nothing was tagged between the initial release and 1.0.6, so that release
 collects every change in between. Commit hashes and landing dates are noted there for

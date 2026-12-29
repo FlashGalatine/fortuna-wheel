@@ -1,7 +1,6 @@
-// Fortuna sidecar — the one Node process. Owns the wheel: the entry list, the
-// viewer-entry window, and — critically — the spin decision. The winner and the
-// spin parameters are picked HERE, once, and broadcast; every overlay derives the
-// identical animation from them, so all OBS sources agree.
+// The sidecar owns entries, drawing windows and spin decisions. Each overlay
+// animates the same result from startedAt using its own clock. Keep clocks
+// synchronized when running the sidecar and OBS on different machines.
 //
 //   outbound  on every state change → DoAction "Fortuna Push" with the
 //             pre-serialized `fortunaPayload` (docs/PROTOCOL.md); the C# action
@@ -22,14 +21,15 @@
 //           openEntries, closeEntries, entry, spin, removeDrawn, setSettings,
 //           status. (docs/PROTOCOL.md has the full table.)
 //
-// State lives in ./config.json (gitignored; seeded from config.example.json on
-// first run) — a restart restores the entries and the last revealed spin. Saves
-// go through config.json.tmp one at a time, so stopping the process at any moment
-// leaves the last whole save.
+// The default config.json starts from config.example.json. A restart restores
+// entries, settings and the last revealed draw with the drawing closed. A local
+// instance-name.txt beside the config requires a matching Streamer.bot Hello.
 //
-// Run:  start-fortuna.bat  ·  npm run sidecar
-// Env:  SB_WS_URL (default ws://127.0.0.1:8080/) · FORTUNA_GUARD_PORT (7493)
-//       FORTUNA_CONFIG (config file path override)
+// Run start-fortuna.bat or npm run sidecar. See docs/OPERATIONS.md for setup.
+// SB_WS_URL overrides the full socket address. Otherwise SB_WS_PORT selects
+// the loopback port (8080). FORTUNA_GUARD_PORT defaults to 7493.
+// FORTUNA_CONFIG selects the config path. FORTUNA_SPIN_MS is a positive
+// test-only duration override in milliseconds. Leave it unset on stream.
 
 import { appendFileSync, closeSync, constants, ftruncateSync, lstatSync, openSync, readSync, writeSync } from 'node:fs';
 import { copyFile, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
@@ -368,10 +368,9 @@ async function runSaves() {
   saveLoop = null;
 }
 
-// config.json only ever goes from one whole save to the next, because the temp file takes the
-// truncating and the partial writes. The flush covers a power cut or a PC crash, which could
-// otherwise leave the renamed file empty (Node before 20.10 ignores it). A refused rename keeps the
-// temp file, so a retry with nothing new only has to rename it again.
+// Write the next complete save to a sibling temp file before replacing the
+// config. Node added flush in 20.10.0 and 21.0.0. Node 18 ignores it.
+// A refused rename keeps the temp file for retry unless a newer save replaces it.
 async function writeConfigFile(text) {
   if (text !== tempText) {
     tempText = null;
