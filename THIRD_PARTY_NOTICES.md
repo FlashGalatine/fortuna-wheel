@@ -10,4 +10,4 @@ Used by the Node sidecar and the mock Streamer.bot test server. Not shipped to t
 
 Apache License 2.0 — Copyright (c) Microsoft Corporation.
 
-Used only by `npm run verify:render` and `tools/shots.mjs` (installed on demand with `npm i --no-save playwright-core`); never a runtime dependency.
+Installed by `npm ci` for `npm run verify:render` and `tools/shots.mjs`. The runtime installation with `npm ci --omit=dev` excludes this browser driver.

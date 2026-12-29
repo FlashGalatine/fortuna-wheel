@@ -144,13 +144,20 @@ action, as described below.
 
 **Updating an existing installation**
 
+The current lockfile includes `ws` 8.23.4, which addresses
+[GHSA-37g9-w4hg-h9qr](https://github.com/advisories/GHSA-37g9-w4hg-h9qr).
+The batch file only installs missing dependencies. Update each installation
+explicitly and restart its sidecar. If you already installed the 1.0.31
+actions, verify them in step 3 and keep the matching copies.
+
 1. Close entries and wait for the reveal and any outstanding save. Back up
    the [files and Streamer.bot state](docs/OPERATIONS.md#before-you-change-anything).
    Stop this installation's sidecar. Use Ctrl+C in its window or identify
    the exact hidden process before ending it.
-2. Update the files together and run `npm ci --omit=dev`. Keep local wheel
-   data, `instance-name.txt` if used, and the correct launcher path.
-3. Paste the new `fortuna-command.cs`. If using the launcher, paste
+2. Update the files together and run `npm ci --omit=dev`. Verify the locked
+   version with `npm ls ws --depth=0`. Keep local wheel data,
+   `instance-name.txt` if used, and the correct launcher path.
+3. For older actions, paste `fortuna-command.cs`. If using the launcher, paste
    `fortuna-sidecar-start.cs` too, restoring the local `BUNDLE` and
    `System.dll` reference. Choose **Save and Compile** for each. **Compile**
    alone does not save the code. Verify the existing **Fortuna Push** against

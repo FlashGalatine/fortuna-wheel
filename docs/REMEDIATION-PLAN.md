@@ -144,11 +144,13 @@ The installations share a port and an instance ID. Each now has a separate folde
 
 **28 December 2026 · FOR-13, FOR-15, FOR-16 and FOR-19 verified.** A clean Windows copy with only the runtime dependency passed **14/14 practice checks**. A manual label and a chat entry with the same text coexisted. Repeating the viewer did not add a slice. The dock, wheel and example theme agreed on one winner. Replay preserved the effect, clearing the result stopped it and a restart restored the list and previous draw with entries closed. Restoring a saved config also recovered its settings and revision.
 
+The clean install also exposed [a high-severity advisory for ws](https://github.com/advisories/GHSA-37g9-w4hg-h9qr) in the previous lockfile. We raised the dependency to 8.23.4 and verified the updated lockfile with `npm ci` and `npm audit`. The audit returned zero known vulnerabilities. Update dependencies in each folder and restart the sidecar. The 1.0.31 action sources still match.
+
 | Check | Installation A | Installation B |
 | --- | --- | --- |
 | Independent data on launch | Seven entries, settings and previous result retained. Closed on return from B. | Seven entries, settings and previous result retained. The old untimed window closed. |
 | Saved actions and HTTP mappings | 92 checks passed. Both maps served all seven expected files. Both unrestricted reward triggers disabled. | 92 checks passed. Both maps served all seven expected files. No reward triggers bound. |
-| Synthetic drawing, refresh and restart | Closed at two distinct viewers. One matching result. Only A's test data returned. | Closed at two distinct viewers. One matching result. Only B's test data returned. |
+| Synthetic drawing, mid-spin replay and restart | Closed at two distinct viewers. One matching result. Only A's test data returned. | Closed at two distinct viewers. One matching result. Only B's test data returned. |
 | Wrong instance on the shared port | A's sidecar exited before sending data to B. | B's sidecar exited before sending data to A. |
 
 We switched from A to B and back to A. Each mismatch released the guard and left the other bot's replay intact. We tested the dock in a browser and the wheel in temporary OBS previews off program. Both previews used the deployed URL and saved source dimensions. We removed the temporary scenes and checked program, preview, sources and outputs. No permanent scene or dock was added.
