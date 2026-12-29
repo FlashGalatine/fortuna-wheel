@@ -17,7 +17,7 @@
 //     (enforcing the lowercase `general` key exactly like real SB); on
 //     `DoAction "Fortuna Push"` WITH a fortunaPayload arg it persists + broadcasts
 //     (the C# action's sidecar path); WITHOUT one it replays the persisted
-//     payload to that client (the sync-on-connect path). `DoAction "Fortuna
+//     payload to every subscriber (the sync-on-connect path). `DoAction "Fortuna
 //     Command"` re-broadcasts { type:'fortuna:command', command, value, user?,
 //     userId? } to every subscribed client (the C# relay the sidecar + control
 //     page ride; user/userId mimic the chat-trigger args the real action relays).
@@ -26,6 +26,7 @@
 // README.md) with the same wire shapes.
 
 import { WebSocketServer } from 'ws';
+import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { resolve, dirname, extname } from 'node:path';
@@ -213,70 +214,117 @@ wss.on('connection', (ws) => {
       console.log('[mock] Subscribe', ws.subscribedCustom ? 'OK (general.Custom)' : 'IGNORED (expected lowercase events.general:["Custom"])');
       ws.send(JSON.stringify({ id: m.id, status: 'ok', result: { events: m.events } }));
     } else if (m.request === 'DoAction') {
-      ws.send(JSON.stringify({ id: m.id, status: 'ok' }));
-      const name = m.action && m.action.name;
-      if (name === 'Fortuna Push') {
-        const payload = m.args && m.args.fortunaPayload;
-        if (typeof payload === 'string' && payload.trim().startsWith('{')) {
-          // Sidecar path: persist + broadcast (mirrors fortuna-push.cs).
-          storedPayload = payload;
-          stats.pushCount++;
-          broadcast(customEvent(storedPayload));
-          console.log(`[mock] Fortuna Push (sidecar) — ${payload.length} bytes`);
-        } else if (ws.subscribedCustom) {
-          // Sync-on-connect path: replay to the requesting client only.
-          ws.send(customEvent(storedPayload || EMPTY_UPDATE));
-          console.log('[mock] Fortuna Push (sync replay)');
-        }
-      } else if (name === 'Fortuna Command') {
-        const args = { ...m.args, ...setArgs };
-        let command = String(args.command ?? '').trim();
-        let value = args.value == null ? '' : String(args.value);
-        // Mirror fortuna-command.cs's mapping so verify covers these paths. Fortuna's
-        // own traffic repeats its command in reserved args a Set Argument can't touch.
-        if (String(args.fortunaCommand ?? '').trim()) {
-          command = String(args.fortunaCommand).trim();
-          value = args.fortunaValue == null ? '' : String(args.fortunaValue);
-        } else if (String(args.commandId ?? '').trim()) {
-          // Chat Command triggers set their own `command` ("!entry") + commandId.
-          // Command Cooldown sets the same two, but a cooldown must not run the command.
-          const chatCmd = String(args.__source ?? '') === 'CommandCooldown' ? '' : command.replace(/^!+/, '').toLowerCase();
-          if (chatCmd === 'wheel') {
-            const raw = String(args.rawInput ?? '').trim();
-            const sp = raw.indexOf(' ');
-            command = sp < 0 ? raw : raw.slice(0, sp);
-            value = sp < 0 ? '' : raw.slice(sp + 1).trim();
-          } else {
-            command = chatCmd;
-            value = '';
-          }
-          // "__" commands are Fortuna's own: chat can't send them.
-          if (command.startsWith('__')) command = '';
-        } else if (!command && String(args.redemptionId ?? '').trim()) {
-          // A Reward Redemption trigger attached directly: a redeem spins, unless
-          // Reward Redemption Updated is reporting an approval or rejection.
-          const source = String(args.__source ?? '');
-          const status = String(args.rewardStatus ?? '').trim().toLowerCase();
-          const updated = source === 'TwitchRewardRedemptionUpdated'
-            || (source !== 'TwitchRewardRedemption' && (status === 'fulfilled' || status === 'canceled'));
-          command = updated ? '' : 'spin';
-          value = '';
-        }
-        if (command) {
-          stats.commandCount++;
-          const out = { type: 'fortuna:command', command, value };
-          // The real action relays the chat trigger's user args when present.
-          if (String(args.user ?? '').trim()) out.user = String(args.user);
-          if (String(args.userId ?? '').trim()) out.userId = String(args.userId);
-          broadcast(customEvent(JSON.stringify(out)));
-          console.log(`[mock] Fortuna Command → ${command}`);
-        }
-      }
+      queueAction(ws, m);
     }
   });
   ws.on('close', () => clients.delete(ws));
 });
 wss.on('listening', () => console.log(`[mock] WS    ws://127.0.0.1:${WS_PORT}  (Streamer.bot mock)`));
+
+const actionIds = new Map(['Fortuna Command', 'Fortuna Push'].map((name) => [name, randomUUID()]));
+// Only a parent test process can select faults. With the normal blocking queue
+// each run has its own arguments. Overlap models two runs sharing the latest set.
+let conditions = {};
+const latest = new Map();
+if (process.send) process.on('message', ({ type, options }) => {
+  if (type !== 'conditions') return;
+  conditions = options;
+  process.send({ type });
+});
+
+function queueAction(ws, m) {
+  const name = m.action?.name;
+  const options = conditions;
+  const reply = (result) => {
+    if (options.withhold === name) return;
+    const send = () => {
+      if (ws.readyState === ws.OPEN) ws.send(JSON.stringify({ id: m.id, ...result }));
+    };
+    if (options.receiptMs) setTimeout(send, options.receiptMs);
+    else send();
+  };
+  if (!actionIds.has(name) || options.reject === name) {
+    reply({ status: 'error', error: "The action '" + name + "' was not found" });
+    return;
+  }
+  const args = { ...m.args, actionId: actionIds.get(name), actionName: name,
+    queueName: options.overlap ? 'Default' : 'Fortuna', runningActionId: randomUUID(), actionQueuedAt: new Date().toISOString() };
+  reply({ status: 'ok', args });
+  latest.set(name, args);
+  const run = () => {
+    try {
+      if (options.fail === name) throw new Error(name + ' failed');
+      dispatch(name, options.overlap ? latest.get(name) : args);
+    } catch (err) {
+      broadcast(customEvent(JSON.stringify({ type: 'fortuna:error', message: err.message })));
+    }
+  };
+  const delay = options.delayMs ?? (options.overlap ? 10 : 0);
+  if (delay) setTimeout(run, delay);
+  else run();
+}
+
+function dispatch(name, args) {
+  if (name === 'Fortuna Push') {
+    const payload = String(args.fortunaPayload ?? '').trim();
+    if (payload) {
+      if (!payload.startsWith('{') || !payload.endsWith('}')) throw new Error('fortunaPayload is not a JSON object');
+      storedPayload = payload;
+      stats.pushCount++;
+    }
+    broadcast(customEvent(storedPayload || EMPTY_UPDATE));
+  } else if (name === 'Fortuna Command') {
+    args = { ...args, ...setArgs };
+    let command = String(args.command ?? '').trim();
+    let value = args.value == null ? '' : String(args.value);
+    // Mirror fortuna-command.cs's mapping so verify covers these paths. Fortuna's
+    // own traffic repeats its command in reserved args a Set Argument can't touch.
+    if (String(args.fortunaCommand ?? '').trim()) {
+      command = String(args.fortunaCommand).trim();
+      value = args.fortunaValue == null ? '' : String(args.fortunaValue);
+    } else if (String(args.commandId ?? '').trim()) {
+      // Chat Command triggers set their own `command` ("!entry") + commandId.
+      // Command Cooldown sets the same two, but a cooldown must not run the command.
+      const chatCmd = String(args.__source ?? '') === 'CommandCooldown' ? '' : command.replace(/^!+/, '').toLowerCase();
+      if (chatCmd === 'wheel') {
+        const raw = String(args.rawInput ?? '').trim();
+        const sp = raw.indexOf(' ');
+        command = sp < 0 ? raw : raw.slice(0, sp);
+        value = sp < 0 ? '' : raw.slice(sp + 1).trim();
+      } else {
+        command = chatCmd;
+        value = '';
+      }
+      // "__" commands are Fortuna's own: chat can't send them.
+      if (command.startsWith('__')) command = '';
+    } else if (!command && String(args.redemptionId ?? '').trim()) {
+      // A Reward Redemption trigger attached directly: a redeem spins, unless
+      // Reward Redemption Updated is reporting an approval or rejection.
+      const source = String(args.__source ?? '');
+      const status = String(args.rewardStatus ?? '').trim().toLowerCase();
+      const updated = source === 'TwitchRewardRedemptionUpdated'
+        || (source !== 'TwitchRewardRedemption' && (status === 'fulfilled' || status === 'canceled'));
+      command = updated ? '' : 'spin';
+      value = '';
+    }
+    if (command) {
+      stats.commandCount++;
+      const out = { type: 'fortuna:command', command, value };
+      // The real action relays the chat trigger's user args when present.
+      if (String(args.user ?? '').trim()) out.user = String(args.user);
+      if (String(args.userId ?? '').trim()) out.userId = String(args.userId);
+      broadcast(customEvent(JSON.stringify(out)));
+      console.log(`[mock] Fortuna Command → ${command}`);
+    }
+  }
+}
+
+let listeners = 0;
+function ready() {
+  if (++listeners === 2) process.send?.({ type: 'ready' });
+}
+http.on('listening', ready);
+wss.on('listening', ready);
 
 function broadcast(msg) {
   for (const ws of clients) { if (ws.subscribedCustom) { try { ws.send(msg); } catch {} } }

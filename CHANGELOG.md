@@ -10,6 +10,15 @@ traceability.
 
 ## [Unreleased]
 
+## [1.0.22] — 2026-12-28
+
+### Verification
+
+- Scope event waits to the command under test and fail on a missing status or render update. A run with skips reports INCOMPLETE.
+- Preflight loopback ports and wait for the mock started by this run. Release only owned children, including on interruption.
+- Model queue receipts, failed and overlapping actions, and replay to every subscriber. Compile all three C# actions, run Command and Push with a stub and cover their error broadcasts.
+- Pin playwright-core 1.65.1 for development. The Windows starter installs runtime dependencies only and stops on install failure.
+
 ## [1.0.20] — 2026-12-28
 
 ### Streamer.bot setup
