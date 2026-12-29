@@ -211,6 +211,17 @@ This reports the operation in sidecar memory. Saving the file and relaying
 the overlay are separate steps. No result is stored in the replay. A later
 status without an identified command carries `result: null`.
 
+Match the result separately from the snapshot. A late result can settle
+the same pending request without replacing a newer status or draft.
+A rejected tag edit reverts to the last reported row. Highlighted tags
+are unconfirmed. Check the list after a timeout or disconnect.
+
+Open entries and the settings controls wait for a valid status on each
+connection. Spin also requires the current list, matching revision and
+entry count, and no unresolved tag edit or replay fault. When present,
+`updateAt` sets the earliest acceptable list timestamp. An untimed
+drawing may renew that timestamp without changing revision.
+
 ```json
 { "type": "fortuna:status", "connected": true,
   "generatedAt": "2026-07-16T20:04:57.000Z", "revision": 12,

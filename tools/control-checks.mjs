@@ -64,6 +64,101 @@ export async function testControls(browser, http, check) {
     return JSON.parse((await commands(p, 'openEntries')).at(-1).value);
   };
   try {
+    const initial = await dock(false);
+    await status(initial, { settings: null });
+    await initial.evaluate(() => document.getElementById('btn-open').click());
+    check('dock: an open socket and partial status cannot submit placeholder limits',
+      await initial.isDisabled('#btn-open') && !(await commands(initial, 'openEntries')).length);
+    await type(initial, 'max-entries', '48');
+    await status(initial, { entryMode: { open: false, maxEntries: 50, windowSec: 60 } });
+    check('dock: initial status preserves a typed limit and supplies the untouched one',
+      await initial.inputValue('#max-entries') === '48' && await initial.inputValue('#window-sec') === '60');
+    await initial.press('#max-entries', 'Escape');
+    await initial.click('#btn-open');
+    const limits = JSON.parse((await commands(initial, 'openEntries'))[0].value);
+    check('dock: first valid Open uses saved limits', limits.maxEntries === 50 && limits.windowSec === 60);
+    await initial.close();
+
+    const list = (p, revision, time, tags = ['bad', 'neutral']) => p.evaluate(({ revision, time, tags }) => {
+      wire.event({ type: 'fortuna:update', revision, generatedAt: time,
+        entries: tags.map((tag, i) => ({ id: 'row' + i, label: 'R' + revision + '-' + i, tag })) });
+    }, { revision, time, tags });
+    const stamp = (sec) => new Date(sec * 1000).toISOString();
+    const sync = await dock(false);
+    await status(sync, { revision: 29, ready: true });
+    await sync.evaluate(() => document.getElementById('btn-spin').click());
+    check('dock: a status alone cannot start or advertise a spin',
+      await sync.isDisabled('#btn-spin') && !await sync.isVisible('.ready-banner') && !(await commands(sync, 'spin')).length);
+    await list(sync, 29);
+    await list(sync, 28);
+    check('dock: two undated lists use revision order', (await sync.innerText('#entries')).includes('R29-0'));
+    await list(sync, 1, stamp(10));
+    await status(sync, { revision: 1, generatedAt: stamp(11), updateAt: stamp(10), ready: true, entryMode: { maxEntries: 16, windowSec: 15 } });
+    await list(sync, 30);
+    await status(sync, { revision: 30 });
+    check('dock: dated list and status beat legacy messages in both directions across a reset',
+      (await sync.innerText('#entries')).includes('R1-0') && await sync.inputValue('#max-entries') === '16'
+      && await sync.isEnabled('#btn-spin') && await sync.isVisible('.ready-banner'));
+    await status(sync, { revision: 2, generatedAt: stamp(12), ready: true });
+    check('dock: a same-size revision mismatch blocks Spin', await sync.isDisabled('#btn-spin') && !await sync.isVisible('.ready-banner'));
+    await list(sync, 2, stamp(13), ['bad']);
+    check('dock: a count mismatch blocks Spin even at a matching revision', await sync.isDisabled('#btn-spin'));
+    await list(sync, 2, stamp(14));
+    await status(sync, { revision: 2, generatedAt: stamp(16), updateAt: stamp(15), ready: true });
+    check('dock: an older replay at the same revision cannot pass for the expected publication', await sync.isDisabled('#btn-spin'));
+    await status(sync, { revision: 2, generatedAt: stamp(17), replayPending: true, ready: true });
+    await list(sync, 2, stamp(18));
+    check('dock: a pending Push warning survives a replay', await sync.isDisabled('#btn-spin') && await sync.isVisible('#replay-note'));
+    await status(sync, { revision: 2, generatedAt: stamp(19), updateAt: stamp(18), ready: true });
+    check('dock: a matching current list and status restore Spin', await sync.isEnabled('#btn-spin')
+      && await sync.isVisible('.ready-banner') && !await sync.isVisible('#replay-note'));
+    await sync.evaluate(() => window.dispatchEvent(new CustomEvent('fortuna:receipt', { detail: { status: 'error', command: 'status' } })));
+    check('dock: rejected status disables Open and Spin', await sync.isDisabled('#btn-open') && await sync.isDisabled('#btn-spin'));
+    await sync.close();
+
+    const tags = await dock();
+    const row = tags.locator('.tag-select').first();
+    await list(tags, 1, stamp(1));
+    await tags.evaluate(() => { window.response = 'reject'; });
+    await row.selectOption('good');
+    await tags.waitForSelector('#action-note');
+    await status(tags);
+    check('dock: rejected tag rolls back the value and color after a poll', await row.inputValue() === 'bad'
+      && await row.evaluate((el) => el.classList.contains('tag-bad') && !el.classList.contains('dirty')));
+    await tags.evaluate(() => { window.response = null; });
+    await row.selectOption('good');
+    await row.selectOption('neutral');
+    const [, one, two] = (await commands(tags, 'setTag')).map((m) => JSON.parse(m.value));
+    await list(tags, 2, stamp(2), ['good', 'neutral']);
+    await status(tags, { revision: 2, result: result('setTag', one.requestId) });
+    check('dock: an earlier tag result and list cannot erase the newer choice',
+      await row.inputValue() === 'neutral' && await row.evaluate((el) => el.classList.contains('dirty')));
+    await status(tags, { revision: 2, result: result('setTag', two.requestId, false) });
+    check('dock: sidecar rejection restores the latest confirmed row', await row.inputValue() === 'good');
+    await tags.evaluate(() => { window.response = 'silent'; });
+    await row.selectOption('bad');
+    await tags.waitForFunction(() => document.querySelector('#request-note').textContent.includes('unconfirmed'));
+    check('dock: a missing receipt leaves the tag visibly unconfirmed',
+      await row.evaluate((el) => el.classList.contains('dirty')) && await tags.isDisabled('#btn-spin'));
+    await tags.evaluate(() => wire.close());
+    check('dock: disconnect restores the last reported tag with a warning',
+      await row.inputValue() === 'good' && await tags.isVisible('#request-note'));
+    await tags.close();
+
+    const late = await dock();
+    await late.fill('#new-label', 'Applied once');
+    await late.click('#btn-add');
+    const addOnce = JSON.parse((await commands(late, 'addEntry'))[0].value);
+    await status(late, { revision: 8, generatedAt: stamp(8), entryCount: 4 });
+    await status(late, { revision: 7, generatedAt: stamp(7), entryCount: 3, result: result('addEntry', addOnce.requestId) });
+    check('dock: a late result settles an Add without rolling the count back',
+      await late.inputValue('#new-label') === '' && await late.isEnabled('#btn-add') && (await late.innerText('#status')).includes('Entries: 4'));
+    await late.fill('#new-label', 'New draft');
+    await status(late, { revision: 6, generatedAt: stamp(6), result: result('addEntry', addOnce.requestId, false) });
+    check('dock: a duplicate old reply cannot reopen a result or erase new text',
+      await late.inputValue('#new-label') === 'New draft' && !await late.isVisible('#request-note'));
+    await late.close();
+
     for (const timing of ['none', 'between fields', 'both blurred', 'regular poll', 'after send']) {
       const p = await dock();
       if (timing === 'regular poll') await p.waitForFunction(() => sent.some((m) => m.args?.command === 'status'));
@@ -152,6 +247,8 @@ export async function testControls(browser, http, check) {
     }
 
     const disconnected = await dock();
+    await list(disconnected, 1, stamp(1));
+    await status(disconnected, { revision: 1 });
     await disconnected.fill('#new-label', 'My draft');
     await disconnected.evaluate(() => {
       window.response = 'silent';
@@ -163,9 +260,11 @@ export async function testControls(browser, http, check) {
     await disconnected.waitForTimeout(200);
     check('dock: reconnect never replays a spin or a queued Add and requires fresh settings',
       (await commands(disconnected, 'spin')).length === 1 && !(await commands(disconnected, 'addEntry')).length
-      && await disconnected.inputValue('#new-label') === 'My draft' && await disconnected.isDisabled('#remove-on-draw'));
+      && await disconnected.inputValue('#new-label') === 'My draft' && await disconnected.isDisabled('#remove-on-draw')
+      && await disconnected.isDisabled('#btn-open') && await disconnected.isDisabled('#btn-spin'));
     await status(disconnected);
-    check('dock: a new status enables settings after reconnect', !await disconnected.isDisabled('#remove-on-draw'));
+    check('dock: a new status unlocks Open and settings but cannot reuse a prior connection’s list',
+      await disconnected.isEnabled('#btn-open') && await disconnected.isEnabled('#remove-on-draw') && await disconnected.isDisabled('#btn-spin'));
     await disconnected.close();
 
     const refused = await dock();
@@ -218,7 +317,7 @@ export async function testControls(browser, http, check) {
 
     const quiet = await dock(false);
     await quiet.waitForTimeout(4100);
-    check('dock: receipts without sidecar activity show a silent sidecar', await quiet.isVisible('#sidecar-note'));
+    check('dock: receipts without sidecar activity show a silent sidecar', await quiet.isVisible('#sidecar-note') && await quiet.isDisabled('#btn-open') && await quiet.isDisabled('#btn-spin'));
     await quiet.close();
 
     for (const path of ['fortuna-shared/control.html', 'fortuna-overlay/wheel.html']) {

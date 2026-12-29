@@ -82,6 +82,7 @@
 </div>
 <div class="warn" id="action-note" role="alert" hidden></div>
 <div class="warn" id="request-note" role="status" hidden></div>
+<div class="warn" id="replay-note" role="status" hidden></div>
 <div id="queue-note" role="status" hidden></div>
 <div id="draft-note" role="status" hidden>Highlighted fields have unsaved edits. Press Escape in a field to revert it.</div>
 
@@ -89,7 +90,7 @@
   <legend>Spin</legend>
   <span class="ready-banner">✔ Drawing ready — spin when you are</span>
   <div class="btns" style="align-items:center">
-    <button class="primary" id="btn-spin">🎡 SPIN</button>
+    <button class="primary" id="btn-spin" disabled>🎡 SPIN</button>
     <label class="chk"><input type="checkbox" id="remove-after"> Remove the drawn entry afterwards</label>
   </div>
   <div class="drawn" id="drawn" hidden>Last draw: <b id="drawn-label"></b> <button id="btn-remove-drawn">Remove it from the wheel</button></div>
@@ -113,7 +114,7 @@
     <button class="danger" id="btn-clear-chat">Clear viewer entries</button>
     <button class="danger" id="btn-clear-all">Clear ALL</button>
   </div>
-  <div class="hint">good = confetti on draw · bad = rain · neutral = a subtle glow. Tag changes apply instantly.</div>
+  <div class="hint">good = confetti on draw · bad = rain · neutral = a subtle glow. Highlighted tags are awaiting confirmation.</div>
 </fieldset>
 
 <fieldset>
@@ -124,7 +125,7 @@
     <div><label for="window-sec">Seconds (0 = untimed)</label>
       <input type="number" id="window-sec" required min="0" max="3600" value="0" style="width:100%"></div>
     <div class="btns">
-      <button class="primary" id="btn-open">Open entries</button>
+      <button class="primary" id="btn-open" disabled>Open entries</button>
       <button class="danger" id="btn-close">Close</button>
     </div>
   </div>
@@ -163,6 +164,8 @@
   const dock = Array.from(crypto.getRandomValues(new Uint32Array(3)), (n) => n.toString(36)).join('-');
   let sequence = 0;
   let online = false;
+  let statusReady = false;
+  const tagEdits = new Map(); // entry ID → the most recent attempt for that row
   let probeTimer;
   let lastStatus = null;
   let lastList = null;
@@ -211,22 +214,39 @@
     });
   }
 
+  function lockControls() {
+    statusReady = false;
+    for (const key of settings) $(key).disabled = true;
+    refreshButtons();
+  }
   function refreshButtons() {
     const waiting = (name) => [...pending.values()].some((item) => item.command === name && !item.expired);
+    const synced = statusReady && lastList && !lastStatus.replayPending
+      && lastList.entries.length === lastStatus.entryCount
+      && Number.isInteger(lastStatus.revision) && lastList.revision === lastStatus.revision
+      // A lease renewal can be newer than the status without changing the list.
+      && (!lastStatus.updateAt || Date.parse(lastList.generatedAt) >= Date.parse(lastStatus.updateAt));
+    notice('replay-note', statusReady && !synced ? 'Waiting for the current wheel. Check Fortuna Push if the list stays out of sync.' : '');
     $('btn-add').disabled = waiting('addEntry');
-    $('btn-open').disabled = waiting('openEntries');
-    $('btn-spin').disabled = waiting('spin') || !!lastStatus?.spinning || lastStatus?.entryCount === 0;
+    $('btn-open').disabled = !statusReady || waiting('openEntries');
+    $('btn-spin').disabled = !synced || tagEdits.size > 0 || waiting('spin') || lastStatus.spinning || !lastStatus.entryCount;
+    document.body.classList.toggle('ready', !$('btn-spin').disabled && !!lastStatus.ready);
   }
   function finish(token) {
     const item = pending.get(token);
     if (!item) return;
     clearTimeout(item.timer);
     pending.delete(token);
+    if (item.row && tagEdits.get(item.row.id) === item) {
+      tagEdits.delete(item.row.id);
+      if (lastList) renderEntries(lastList.entries);
+    }
     refreshButtons();
     return item;
   }
   function uncertain(item) {
     item.expired = true;
+    if (item.row && lastList) renderEntries(lastList.entries);
     warning(item.command + ' is unconfirmed. Check the wheel before trying again.', item.token);
     refreshButtons();
     // Accept a late answer for the same version, never replay the command.
@@ -247,6 +267,11 @@
     const item = { token, command, identified, versions: new Map(ids.map((id) => [id, versions.get(id)])) };
     warning('');
     notice('action-note', '');
+    if (command === 'setTag') {
+      item.row = data;
+      tagEdits.set(data.id, item);
+      renderEntries(lastList.entries);
+    }
     pending.set(token, item);
     refreshButtons();
     item.timer = setTimeout(() => uncertain(item), 3000);
@@ -261,18 +286,19 @@
     clearTimeout(probeTimer);
     probeTimer = setTimeout(() => {
       document.body.classList.add('no-sidecar');
-      for (const key of settings) $(key).disabled = true;
+      lockControls();
     }, 3000);
     window.__FORTUNA_SEND_COMMAND('status', '');
   }
   window.addEventListener('fortuna:connection', ({ detail }) => {
     online = detail.online;
     clearTimeout(probeTimer);
-    document.body.classList.remove('no-sidecar', 'ready');
-    for (const key of settings) $(key).disabled = true;
+    document.body.classList.remove('no-sidecar');
+    lockControls();
     if (!online) {
       if (pending.size) warning('Connection lost. Changes are unconfirmed. Check the wheel before trying again.');
       for (const token of pending.keys()) finish(token);
+      lastStatus = lastList = null;
       return;
     }
     notice('queue-note', '');
@@ -291,7 +317,7 @@
       if (!item && r.command === 'status') {
         clearTimeout(probeTimer);
         document.body.classList.remove('no-sidecar');
-        for (const key of settings) $(key).disabled = true;
+        lockControls();
       }
     } else if (item && !item.identified) {
       // ID and scope commands on the legacy wire have no result token.
@@ -301,12 +327,15 @@
   window.addEventListener('fortuna:error', ({ detail }) => {
     clearTimeout(probeTimer);
     document.body.classList.remove('no-sidecar');
+    lockControls();
     notice('action-note', 'Fortuna action failed. ' + (detail?.message || 'Check Save and Compile in Streamer.bot.'));
   });
 
   // Use one command per click. The dedicated blocking queue also covers
   // other docks, chat, redemptions and the sidecar.
-  $('btn-spin').onclick = () => send('spin', { removeAfter: $('remove-after').checked });
+  $('btn-spin').onclick = () => {
+    if (!$('btn-spin').disabled) send('spin', { removeAfter: $('remove-after').checked });
+  };
   $('btn-remove-drawn').onclick = () => send('removeDrawn');
 
   function addEntry() {
@@ -335,40 +364,47 @@
     for (const row of box.querySelectorAll('.entry')) {
       const id = row.dataset.id;
       row.querySelector('.rm').onclick = () => send('removeEntry', id);
-      row.querySelector('.tag-select').onchange = (e) => send('setTag', { id, tag: e.target.value });
+      const select = row.querySelector('.tag-select');
+      const edit = tagEdits.get(id);
+      if (edit) {
+        if (!edit.expired) select.value = edit.row.tag;
+        select.className = 'tag-select dirty';
+        select.title = 'Tag change unconfirmed';
+      }
+      select.onchange = () => {
+        if (!online || !lastList) { select.value = select.querySelector('[selected]')?.value || 'neutral'; return; }
+        send('setTag', { id, tag: select.value });
+      };
     }
   }
 
   $('btn-open').onclick = () => {
-    if (!limits.every((id) => $(id).reportValidity())) return;
+    if ($('btn-open').disabled || !limits.every((id) => $(id).reportValidity())) return;
     send('openEntries', { maxEntries: Number(value('max-entries')), windowSec: Number(value('window-sec')) }, limits);
   };
   $('btn-close').onclick = () => send('closeEntries');
   $('remove-on-draw').onchange = () => send('setSettings', { removeOnDraw: value('remove-on-draw') }, ['remove-on-draw']);
   $('chat-tag').onchange = () => send('setSettings', { defaultChatTag: value('chat-tag') }, ['chat-tag']);
 
-  function older(previous, next) {
-    if (!previous) return false;
-    const before = Date.parse(previous.generatedAt);
-    const after = Date.parse(next.generatedAt);
-    if (Number.isFinite(before) && !Number.isFinite(after)) return true;
-    if (Number.isFinite(before) && before !== after) return after < before;
-    return (next.revision ?? 0) < (previous.revision ?? 0);
-  }
+  const older = window.__FORTUNA_IS_OLDER;
   function confirmResult(s) {
     const r = s.result;
     const item = pending.get(r?.requestId);
     if (!item || r.command !== item.command || typeof r.ok !== 'boolean') return;
+    const current = !item.row || tagEdits.get(item.row.id) === item;
     finish(item.token);
+    if (warningToken === item.token) warning('');
+    if (!current) return;
     if (!r.ok) {
+      if (item.versions.size && ![...item.versions].some(([id, v]) => versions.get(id) === v)) return;
       warning(r.message || 'The sidecar refused ' + item.command + '.');
       return;
     }
-    if (warningToken === item.token) warning('');
     for (const [id, version] of item.versions) {
       if (versions.get(id) !== version) continue;
       if (id === 'new-label') put(id, '');
-      if (id === 'new-tag') confirmed.set(id, value(id));
+      else if (id === 'new-tag') confirmed.set(id, value(id));
+      else put(id, confirmed.get(id)); // keep a newer status when the result arrives late
       mark(id, false);
     }
   }
@@ -399,17 +435,18 @@
       if (!lastStatus && (s.lastError || s.entryCount != null)) showStatus(s);
       return;
     }
+    // A late status may still carry the only outcome for our request.
+    confirmResult(s);
     if (older(lastStatus, s)) return;
     clearTimeout(probeTimer);
     document.body.classList.remove('no-sidecar');
     lastStatus = s;
-    confirmResult(s);
+    statusReady = true;
     for (const key of settings) $(key).disabled = false;
     remember('max-entries', s.entryMode.maxEntries);
     remember('window-sec', s.entryMode.windowSec);
     remember('remove-on-draw', s.settings.removeOnDraw);
     remember('chat-tag', s.settings.defaultChatTag);
-    document.body.classList.toggle('ready', !!s.ready);
     $('drawn').hidden = !s.lastSpin;
     $('drawn-label').textContent = s.lastSpin?.label || '';
     refreshButtons();
@@ -419,7 +456,12 @@
   window.addEventListener('fortuna:update', ({ detail: p }) => {
     if (!Array.isArray(p?.entries) || older(lastList, p)) return;
     lastList = p;
+    // A fresh list can settle an uncertain row even if the result was lost.
+    for (const [id, item] of tagEdits) {
+      if (item.expired || !p.entries.some((e) => e.id === id)) tagEdits.delete(id);
+    }
     renderEntries(p.entries);
+    refreshButtons();
   });
 })();
 </script>
