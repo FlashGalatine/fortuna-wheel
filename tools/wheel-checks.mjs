@@ -1,3 +1,5 @@
+import { readFile } from 'node:fs/promises';
+
 // Step the Chromium clock through the actual renderer. Observe canvas
 // calls and the actual card instead of reconstructing the renderer in tests.
 export async function testWheel(browser, http, check) {
@@ -185,5 +187,51 @@ export async function testWheel(browser, http, check) {
     check('wheel: no browser errors during replay and expiry', errors.length === 0, errors.join(', '));
   } finally {
     await p.close();
+  }
+}
+
+// Execute the tutorial itself. Stale updates must leave both the answer
+// and the current timer untouched.
+export async function testTheme(browser, http, check) {
+  const guide = await readFile(new URL('../docs/THEMING.md', import.meta.url), 'utf8');
+  const html = guide.match(/```html\r?\n(<!doctype html>[\s\S]*?)\r?\n```/i)?.[1];
+  if (!html) throw new Error('Missing eight-ball tutorial');
+  const page = await browser.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  try {
+    const url = http + '/fortuna-overlay/eightball.html';
+    await page.route(url, (route) => route.fulfill({ contentType: 'text/html', body: html }));
+    await page.addInitScript(() => { window.WebSocket = class {}; });
+    await page.goto(url);
+    const now = Date.now();
+    await page.clock.install({ time: now });
+    await page.clock.pauseAt(now + 1000);
+    const result = await page.evaluate(() => {
+      const fire = (detail) => window.dispatchEvent(new CustomEvent('fortuna:update', { detail }));
+      const shown = () => document.getElementById('ball').classList.contains('revealed');
+      const time = (ms) => new Date(Date.now() + ms).toISOString();
+      const draw = { type: 'fortuna:update', revision: 1, generatedAt: time(-2000),
+        spin: { state: 'revealed', revealRevision: 1, startedAt: time(-7000),
+          durationMs: 6000, selectedEntry: { label: 'First' } } };
+      const cleared = { ...draw, revision: 2, generatedAt: time(-1000) };
+      fire(draw);
+      const first = shown();
+      fire(cleared);
+      const dismissed = !shown();
+      fire(draw);
+      const stayedHidden = !shown();
+      fire({ ...draw, revision: 3, generatedAt: time(0), spin: { ...draw.spin, revealRevision: 3,
+        startedAt: time(-305500), selectedEntry: { label: 'Next' } } });
+      fire(cleared);
+      return { first, dismissed, stayedHidden, latest: shown() && document.getElementById('answer').textContent === 'Next' };
+    });
+    check('theme: an old replay cannot restore a dismissed answer', result.first && result.dismissed && result.stayedHidden);
+    check('theme: an old dismissal cannot hide the next winner', result.latest);
+    await page.clock.runFor(600);
+    check('theme: the latest winner still expires on time without browser errors',
+      !errors.length && !await page.locator('#ball').evaluate((el) => el.classList.contains('revealed')), errors.join(', '));
+  } finally {
+    await page.close();
   }
 }
