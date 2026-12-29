@@ -1,3 +1,13 @@
+# What's New in 1.0.28
+
+*2026-12-28*
+
+**The wheel stays on the winner.** Even when a winner leaves the list, their slice stays under the pointer until the result clears. The updated wheel then turns gently back to its starting position. Long names and emoji fit better, and expired invitations disappear even if the connection drops.
+
+Update the sidecar, overlay and shared folder together. Restart the sidecar and refresh the OBS browser source and control dock. If the sidecar stops during a draw, check the result before spinning again.
+
+---
+
 # What's New in 1.0.26
 
 *2026-12-28*
